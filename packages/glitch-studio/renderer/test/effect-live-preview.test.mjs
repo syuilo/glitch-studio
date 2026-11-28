@@ -74,7 +74,7 @@ test('snapshots recent clicks in node coordinates and clears them for a new prev
 	assert.deepEqual(f.errors, []);
 });
 
-// 【まとめられたポインター位置の時刻を内容時刻に換算し、途切れた入力をつながない】
+// 【まとめられたポインター位置の時刻を内容時刻に換算し、途切れた入力を繋がない】
 // UIとWorkerのtimeOriginや受信時刻が異なっても、描画間の折り返しと実際の入力間隔を保つ。
 // 停止中に取得した位置が再開後の軌跡に混ざる回帰も防ぐ。
 test('preserves the sampled positions and times in a pointer stroke batch', async t => {

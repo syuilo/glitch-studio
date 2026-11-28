@@ -166,7 +166,7 @@ async function checkInteractiveRipplesSimulation(element) {
 		dispatch('pointerrawupdate', 0.1, 'mouse', 0, [0.9, 0.1]);
 	});
 	check((await columns()).every((column, x) => column.some((value, index) => Math.abs(value - flat[x][index]) > 8)), 'coalesced samples preserve an out-and-back stroke within one pointerrawupdate');
-	// 【画面外で受けたポインターの入力を復帰後の軌跡へつながない】
+	// 【画面外で受けたポインターの入力を復帰後の軌跡へ繋がない】
 	// 画面外で別の位置へ移動してから表示を戻しても、休止中の入力で波を生成しない。
 	await checkRenderingSuspension(element, 'offscreen elements with pointer input', suspend, resume,
 		() => { dispatch('pointerenter', 0.1); dispatch('pointerrawupdate', 0.9); });
