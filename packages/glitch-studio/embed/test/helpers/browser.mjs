@@ -130,7 +130,7 @@ async function checkPointerdownBand(element, pointerType) {
 		'pointerdown produces a band at the pressed point through contain fitting: ' + label + ' ' + center);
 }
 
-async function checkCursorRipples(element) {
+async function checkInteractiveRipplesSimulation(element) {
 	const canvas = element.shadowRoot.querySelector('canvas');
 	const context = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
 	async function columns() {
@@ -387,9 +387,9 @@ try {
 	const clickGradient = await mount('clickgradient');
 	await checkPointerdownBand(clickGradient, 'touch');
 	clickGradient.remove();
-	const cursorRipples = await mount('cursorripples');
-	await checkCursorRipples(cursorRipples);
-	cursorRipples.remove();
+	const interactiveRipplesSimulation = await mount('interactiveripplessimulation');
+	await checkInteractiveRipplesSimulation(interactiveRipplesSimulation);
+	interactiveRipplesSimulation.remove();
 	const custom = await mount('custom');
 	const topLeft = await pixel(custom, 0.1, 0.1);
 	const bottomRight = await pixel(custom, 0.9, 0.9);

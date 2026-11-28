@@ -1,8 +1,8 @@
 import vertexCode from '@gs/shared/gpu/vertex.wgsl?raw';
 import { createEffectInstance } from '@gs/subsystems_effect_renderer/create-effect-instance.ts';
 import type { EffectFrameContext, EffectGpuContext } from '@gs/subsystems_effect_renderer/effect-instance.ts';
-import definition from '../../src/fx/cursorRipples/_def_.ts';
-import implementation from '../../src/fx/cursorRipples/_impl_.ts';
+import definition from '../../src/fx/interactiveRipplesSimulation/_def_.ts';
+import implementation from '../../src/fx/interactiveRipplesSimulation/_impl_.ts';
 import { nativeEffectProbe } from './native-effect-probe.ts';
 
 const tick = 1 / 120;
@@ -12,35 +12,40 @@ function check(condition: boolean, message: string) {
 	if (!condition) throw new Error(message);
 }
 
-async function createRipple(gpu: EffectGpuContext, width: number, height: number, simulationQuality: SimulationQuality | null = null) {
+async function createInteractiveRipplesSimulation(gpu: EffectGpuContext, width: number, height: number, simulationQuality: SimulationQuality | null = null) {
 	const probe = nativeEffectProbe(definition, implementation);
 	const resolution = { width, height };
-	const reactToClicks = { kind: 'value' as const, value: Boolean(definition.paramDefs.reactToClicks.defaultValue) };
-	const reactToPointerMovement = { kind: 'value' as const, value: Boolean(definition.paramDefs.reactToPointerMovement.defaultValue) };
-	const clickIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.clickIntensity.defaultValue) };
-	const pointerMovementIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.pointerMovementIntensity.defaultValue) };
-	const enableRandomRipples = { kind: 'value' as const, value: Boolean(definition.paramDefs.enableRandomRipples.defaultValue) };
-	const randomIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.randomIntensity.defaultValue) };
-	const randomRippleRate = { kind: 'value' as const, value: Number(definition.paramDefs.randomRippleRate.defaultValue) };
+	const enableClickDrop = { kind: 'value' as const, value: Boolean(definition.paramDefs.enableClickDrop.defaultValue) };
+	const clickDropIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.clickDropIntensity.defaultValue) };
+	const enablePointerTrail = { kind: 'value' as const, value: Boolean(definition.paramDefs.enablePointerTrail.defaultValue) };
+	const pointerTrailIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.pointerTrailIntensity.defaultValue) };
+	const enableRandomDrops = { kind: 'value' as const, value: Boolean(definition.paramDefs.enableRandomDrops.defaultValue) };
+	const randomDropIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.randomDropIntensity.defaultValue) };
+	const randomDropIntensityVariation = { kind: 'value' as const, value: Number(definition.paramDefs.randomDropIntensityVariation.defaultValue) };
+	const randomDropRate = { kind: 'value' as const, value: Number(definition.paramDefs.randomDropRate.defaultValue) };
 	const effect = await createEffectInstance({
-		effectSource: { type: 'nativeEffect', id: 'cursorRipples' },
+		effectSource: { type: 'nativeEffect', id: 'interactiveRipplesSimulation' },
 		definitions: { getNativeEffect: () => definition, getNodesEffect: () => null, getCustomShaderEffect: () => null },
 		usedOutputPorts: new Set(['output']), resolution,
-		inputs: { reactToClicks, reactToPointerMovement, clickIntensity, pointerMovementIntensity, enableRandomRipples, randomIntensity, randomRippleRate },
+		inputs: { enableClickDrop, clickDropIntensity, enablePointerTrail, pointerTrailIntensity, enableRandomDrops, randomDropIntensity, randomDropIntensityVariation, randomDropRate },
 		staticSettings: simulationQuality == null ? {} : { simulationQuality },
 	}, gpu, () => ({ ...implementation, createOutputTexture: port => probe.createTexture(port, { wgpu: gpu, resolution }) }));
 	return {
 		reset: effect.resetRenderHistory,
 		dispose: effect.dispose,
-		setInputResponses(clicks: boolean, pointerMovement: boolean) { reactToClicks.value = clicks; reactToPointerMovement.value = pointerMovement; },
-		setInputIntensities(clicks: number, pointerMovement: number) {
-			clickIntensity.value = clicks;
-			pointerMovementIntensity.value = pointerMovement;
+		setInputResponses(clickDrop: boolean, pointerTrail: boolean) {
+			enableClickDrop.value = clickDrop;
+			enablePointerTrail.value = pointerTrail;
 		},
-		setRandomRipples(enabled: boolean, intensity: number, rate: number) {
-			enableRandomRipples.value = enabled;
-			randomIntensity.value = intensity;
-			randomRippleRate.value = rate;
+		setInputIntensities(clickDrop: number, pointerTrail: number) {
+			clickDropIntensity.value = clickDrop;
+			pointerTrailIntensity.value = pointerTrail;
+		},
+		setRandomDrops(enabled: boolean, intensity: number, rate: number, variation = 0) {
+			enableRandomDrops.value = enabled;
+			randomDropIntensity.value = intensity;
+			randomDropIntensityVariation.value = variation;
+			randomDropRate.value = rate;
 		},
 		async render(time: number, timeDelta: number, pointerStrokeSegments: EffectFrameContext['pointerStrokeSegments'] = [], pointerClicks: EffectFrameContext['pointerClicks'] = []) {
 			const { device, enable32bitDataTextures } = gpu;
@@ -60,9 +65,9 @@ async function createRipple(gpu: EffectGpuContext, width: number, height: number
 	};
 }
 
-async function checkClickRipples(gpu: EffectGpuContext) {
-	const ripple = await createRipple(gpu, 128, 128);
-	const singleSnapshot = await createRipple(gpu, 128, 128);
+async function checkClickDrops(gpu: EffectGpuContext) {
+	const ripple = await createInteractiveRipplesSimulation(gpu, 128, 128);
+	const singleSnapshot = await createInteractiveRipplesSimulation(gpu, 128, 128);
 	const position = [0.5 / 128, 0.5 / 128] as const;
 	const click = { position, time: tick / 2 };
 	const sample = (pixels: Float16Array | Float32Array, x: number, y: number, channel: number) => pixels[(y * 128 + x) * 2 + channel];
@@ -89,7 +94,7 @@ async function checkClickRipples(gpu: EffectGpuContext) {
 }
 
 async function checkIndependentInputResponses(gpu: EffectGpuContext) {
-	const ripple = await createRipple(gpu, 128, 72);
+	const ripple = await createInteractiveRipplesSimulation(gpu, 128, 72);
 	const click = { position: [0, 0.125], time: tick } as const;
 	const stroke = { start: [-0.42, -0.125], end: [0.42, -0.125], startTime: 0, endTime: tick } as const;
 	try {
@@ -114,8 +119,8 @@ async function checkIndependentInputResponses(gpu: EffectGpuContext) {
 }
 
 async function checkIndependentInputIntensities(gpu: EffectGpuContext) {
-	const reference = await createRipple(gpu, 128, 72);
-	const adjusted = await createRipple(gpu, 128, 72);
+	const reference = await createInteractiveRipplesSimulation(gpu, 128, 72);
+	const adjusted = await createInteractiveRipplesSimulation(gpu, 128, 72);
 	const click = { position: [0, 0.125], time: tick } as const;
 	const stroke = { start: [-0.42, -0.125], end: [0.42, -0.125], startTime: 0, endTime: tick } as const;
 	const clickSample = (17 * 128 + 64) * 2 + 1;
@@ -145,9 +150,17 @@ async function checkIndependentInputIntensities(gpu: EffectGpuContext) {
 	} finally { reference.dispose(); adjusted.dispose(); }
 }
 
-async function checkRandomRipples(gpu: EffectGpuContext) {
-	const ripple = await createRipple(gpu, 128, 72);
-	const splitFrames = await createRipple(gpu, 128, 72);
+function checkRandomDropIntensityMultiplier(reference: Float16Array | Float32Array, varied: Float16Array | Float32Array, variation: number) {
+	const peakIndex = reference.reduce((peak, value, index) => Math.abs(value) > Math.abs(reference[peak]) ? index : peak, 0);
+	const multiplier = varied[peakIndex] / reference[peakIndex];
+	check(multiplier >= 1 - variation - 0.001 && multiplier <= 1 + variation + 0.001, 'automatic ripple strength stays within the requested variation');
+	check(varied.every((value, index) => Math.abs(value - reference[index] * multiplier) < 0.0001), 'intensity variation scales the ripple at the same position');
+	return multiplier;
+}
+
+async function checkRandomDrops(gpu: EffectGpuContext) {
+	const ripple = await createInteractiveRipplesSimulation(gpu, 128, 72);
+	const splitFrames = await createInteractiveRipplesSimulation(gpu, 128, 72);
 	const interval = 24 * tick;
 	const rate = 5;
 	try {
@@ -157,11 +170,11 @@ async function checkRandomRipples(gpu: EffectGpuContext) {
 		}
 		ripple.reset();
 		await ripple.render(0, 0);
-		ripple.setRandomRipples(true, 1, rate);
+		ripple.setRandomDrops(true, 1, rate);
 		const first = await ripple.render(interval, interval * 1000);
 		check(first.some(value => Math.abs(value) > 0.001), 'random ripples emit without pointer input at the requested interval');
 
-		splitFrames.setRandomRipples(true, 1, rate);
+		splitFrames.setRandomDrops(true, 1, rate);
 		const beforeFirst = await splitFrames.render(interval - tick, (interval - tick) * 1000);
 		check(beforeFirst.every(value => value === 0), 'random ripples wait for a complete interval');
 		const paused = await splitFrames.render(interval - tick, 0);
@@ -171,22 +184,60 @@ async function checkRandomRipples(gpu: EffectGpuContext) {
 
 		splitFrames.reset();
 		await splitFrames.render(0, 0);
-		splitFrames.setRandomRipples(true, 0, rate);
+		splitFrames.setRandomDrops(true, 0, rate);
 		const muted = await splitFrames.render(interval, interval * 1000);
 		check(muted.every(value => value === 0), 'zero random intensity keeps the first ripple silent');
-		splitFrames.setRandomRipples(true, 1, rate);
+		splitFrames.setRandomDrops(true, 1, rate);
 		const second = await splitFrames.render(2 * interval, interval * 1000);
 		check(second.some(value => Math.abs(value) > 0.001) && second.some((value, index) => value !== first[index]), 'successive ripples use different seeded positions');
 
 		ripple.reset();
 		await ripple.render(0, 0);
-		ripple.setRandomRipples(true, 2, 0);
+		ripple.setRandomDrops(true, 2, 0);
 		const zeroRate = await ripple.render(interval, interval * 1000);
 		check(zeroRate.every(value => value === 0), 'zero rate stops emission');
-		ripple.setRandomRipples(true, 2, rate);
+		ripple.setRandomDrops(true, 2, rate);
 		const restarted = await ripple.render(2 * interval, interval * 1000);
 		check(restarted.every((value, index) => Math.abs(value - 2 * first[index]) < 0.0001), 'reset repeats the first position and applies the current random intensity');
+
+		const variation = 0.3;
+		ripple.reset();
+		ripple.setRandomDrops(true, 1, rate, variation);
+		await ripple.render(0, 0);
+		const variedFirst = await ripple.render(interval, interval * 1000);
+		const firstMultiplier = checkRandomDropIntensityMultiplier(first, variedFirst, variation);
+
+		ripple.reset();
+		await ripple.render(0, 0);
+		await ripple.render(interval - tick, (interval - tick) * 1000);
+		const replayedFirst = await ripple.render(interval, tick * 1000);
+		check(replayedFirst.every((value, index) => value === variedFirst[index]), 'varied ripple strength repeats after a reset across different frame boundaries');
+
+		splitFrames.reset();
+		splitFrames.setRandomDrops(true, 0, rate, variation);
+		await splitFrames.render(0, 0);
+		await splitFrames.render(interval, interval * 1000);
+		splitFrames.setRandomDrops(true, 1, rate, variation);
+		const variedSecond = await splitFrames.render(2 * interval, interval * 1000);
+		const secondMultiplier = checkRandomDropIntensityMultiplier(second, variedSecond, variation);
+		check(Math.abs(firstMultiplier - secondMultiplier) > 0.001, 'successive automatic ripples use different strength multipliers');
 	} finally { ripple.dispose(); splitFrames.dispose(); }
+}
+
+async function checkRandomDropRateLimit(gpu: EffectGpuContext) {
+	const ripple = await createInteractiveRipplesSimulation(gpu, 128, 72, 'Low');
+	const stepSeconds = 1 / 60;
+	try {
+		for (const rate of [30, 60]) {
+			ripple.reset();
+			ripple.setRandomDrops(true, 1, rate);
+			await ripple.render(0, 0);
+			const beforeFirst = await ripple.render(stepSeconds, stepSeconds * 1000);
+			check(beforeFirst.every(value => value === 0), `Random Drop Rate ${rate} waits one more step at Low quality`);
+			const first = await ripple.render(2 * stepSeconds, stepSeconds * 1000);
+			check(first.some(value => Math.abs(value) > 0.001), `Random Drop Rate ${rate} emits after 1/30 second at Low quality`);
+		}
+	} finally { ripple.dispose(); }
 }
 
 async function checkSimulationQualities(gpu: EffectGpuContext) {
@@ -202,7 +253,7 @@ async function checkSimulationQualities(gpu: EffectGpuContext) {
 		for (const [quality, longSideCells, stepsPerSecond] of [['Low', 64, 60], [null, 128, 120], ['High', 256, 240]] as const) {
 			const label = quality ?? 'default';
 			textures.length = 0;
-			const ripple = await createRipple(gpu, 192, 108, quality);
+			const ripple = await createInteractiveRipplesSimulation(gpu, 192, 108, quality);
 			try {
 				check(textures.some(texture => texture.width === longSideCells && texture.height === longSideCells * 9 / 16), `${label}: aspect-ratio grid`);
 				const stepSeconds = 1 / stepsPerSecond;
@@ -225,7 +276,7 @@ export async function run() {
 	const device = await adapter.requestDevice({ requiredFeatures: supports32 ? ['float32-filterable'] : [] });
 	device.pushErrorScope('validation');
 	const gpu = { device, defaultVertexShaderModule: device.createShaderModule({ code: vertexCode }), enable32bitDataTextures: false };
-	const ripple = await createRipple(gpu, 128, 72);
+	const ripple = await createInteractiveRipplesSimulation(gpu, 128, 72);
 	const fastStroke = [{ start: [-0.42, 0], end: [0.42, 0], startTime: 0, endTime: tick }] as const;
 	try {
 		check((await ripple.render(0, 0)).every(value => value === 0), 'flat before moving');
@@ -244,8 +295,8 @@ export async function run() {
 		const entering = await ripple.render(tick, tick * 1000, [{ ...fastStroke[0], start: [-0.6, 0] }]);
 		check(entering.every(value => value === 0), 'entering from outside does not create a wave');
 
-		const singleFrameRipple = await createRipple(gpu, 128, 72);
-		const splitFrameRipple = await createRipple(gpu, 128, 72);
+		const singleFrameRipple = await createInteractiveRipplesSimulation(gpu, 128, 72);
+		const splitFrameRipple = await createInteractiveRipplesSimulation(gpu, 128, 72);
 		try {
 			const turn = { start: fastStroke[0].end, end: [0.42, 0.2] as const, startTime: tick, endTime: 3 * tick };
 			const at30Fps = await singleFrameRipple.render(4 * tick, 4 * tick * 1000, [...fastStroke, turn]);
@@ -255,16 +306,17 @@ export async function run() {
 		} finally { singleFrameRipple.dispose(); splitFrameRipple.dispose(); }
 
 		if (supports32) {
-			const portrait = await createRipple({ ...gpu, enable32bitDataTextures: true }, 72, 128);
+			const portrait = await createInteractiveRipplesSimulation({ ...gpu, enable32bitDataTextures: true }, 72, 128);
 			try {
 				const pixels = await portrait.render(tick, tick * 1000, [{ ...fastStroke[0], start: [0, -0.42], end: [0, 0.42] }]);
 				check(pixels[(64 * 96 + 32) * 2] < -0.001, 'portrait horizontal displacement with 32-bit data');
 			} finally { portrait.dispose(); }
 		}
-		await checkClickRipples(gpu);
+		await checkClickDrops(gpu);
 		await checkIndependentInputResponses(gpu);
 		await checkIndependentInputIntensities(gpu);
-		await checkRandomRipples(gpu);
+		await checkRandomDrops(gpu);
+		await checkRandomDropRateLimit(gpu);
 		await checkSimulationQualities(gpu);
 		const validationError = await device.popErrorScope();
 		if (validationError != null) throw new Error(validationError.message);

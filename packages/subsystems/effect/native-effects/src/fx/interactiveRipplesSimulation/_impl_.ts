@@ -4,7 +4,7 @@ import seedrandom from 'seedrandom';
 import type { EffectPointerClick, EffectPointerStrokeSegment, NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import displacementCode, { uniforms as displacementUniforms } from './displacement.wgsl?shader';
 import waveCode, { structs, uniforms as waveUniforms } from './wave.wgsl?shader';
-import { MAX_RANDOM_RIPPLE_RATE } from './_def_.ts';
+import { MAX_RANDOM_DROP_RATE } from './_def_.ts';
 import type definition from './_def_.ts';
 
 type SimulationQuality = typeof definition.staticSettingDefs.simulationQuality.dataType.options[number];
@@ -21,7 +21,7 @@ const WAVE_SPEED = 0.33;
 const MAX_POINTER_SPEED = 2;
 const POINTER_VELOCITY_IMPULSE_SCALE = 1.5;
 const POINT_VELOCITY_IMPULSE = 3;
-const RANDOM_RIPPLE_SEED = 'cursorRipples';
+const RANDOM_DROP_SEED = 'interactiveRipplesSimulation';
 const SETTLED_DAMPING = -Math.log(1e-6);
 
 const implementation: NativeEffectImplementation<typeof definition.paramDefs, never, typeof definition.staticSettingDefs> = {
@@ -68,7 +68,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		const forcingBytes = new Uint8Array(forcingValues.arrayBuffer);
 		const outputValues = createShaderBuffer(displacementUniforms.outputParams);
 		const encodedSteps = new Uint8Array(stepStride * maxStepsPerFrame);
-		// Rateの上限はどの品質のステップ数よりも低いため、1ステップにつき追加の点波源は最大1件。
+		// Random Drop Rateの上限はどの品質のステップ数よりも低いため、1ステップにつき追加の点波源は最大1件。
 		const maxForcingsPerFrame = MAX_STROKE_SEGMENTS + MAX_PENDING_CLICKS + maxStepsPerFrame;
 		const encodedForcings = new Uint8Array(forcingBytes.byteLength * maxForcingsPerFrame);
 		const stepBuffer = device.createBuffer({ size: encodedSteps.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -96,8 +96,8 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		const pendingClicks: EffectPointerClick[] = [];
 		let clickHistoryStartTime: number | null = null;
 		let lastObservedClick: { time: number; countAtTime: number } | null = null;
-		let randomRippleProgress = 0;
-		let nextRandomRippleIndex = 0;
+		let randomDropProgress = 0;
+		let nextRandomDropIndex = 0;
 		let elapsedRemainder = 0;
 		let currentHeight = 0;
 		let hasWaves = false;
@@ -144,21 +144,22 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 				// 描画中に押下が遅れて届いても、現在の描画履歴の開始以降なら次のステップで使う。
 				clickHistoryStartTime ??= time - elapsed - 1e-9;
 				// 入力ごとの倍率は波源に適用し、既に合成した水面には全体のIntensityだけを適用する。
-				const clickForce = basePointForce * Math.max(0, inputs.clickIntensity.value);
-				const pointerMovementIntensity = Math.max(0, inputs.pointerMovementIntensity.value);
-				const reactsToClicks = inputs.reactToClicks.value && clickForce > 0;
-				const reactsToPointerMovement = inputs.reactToPointerMovement.value && pointerMovementIntensity > 0;
-				if (!reactsToClicks) pendingClicks.length = 0;
-				if (pointerClicks != null) observeClickSnapshot(pointerClicks, clickHistoryStartTime, reactsToClicks && elapsed > 0);
-				if (!reactsToPointerMovement) pendingSegments.length = 0;
+				const clickDropForce = basePointForce * Math.max(0, inputs.clickDropIntensity.value);
+				const pointerTrailIntensity = Math.max(0, inputs.pointerTrailIntensity.value);
+				const clickDropEnabled = inputs.enableClickDrop.value && clickDropForce > 0;
+				const pointerTrailEnabled = inputs.enablePointerTrail.value && pointerTrailIntensity > 0;
+				if (!clickDropEnabled) pendingClicks.length = 0;
+				if (pointerClicks != null) observeClickSnapshot(pointerClicks, clickHistoryStartTime, clickDropEnabled && elapsed > 0);
+				if (!pointerTrailEnabled) pendingSegments.length = 0;
 				else if (elapsed > 0 && pointerStrokeSegments != null) {
 					pendingSegments = [...pendingSegments, ...pointerStrokeSegments.filter(segment => isInside(segment.start) && isInside(segment.end))].slice(-MAX_STROKE_SEGMENTS);
 				}
-				const randomRipplesEnabled = inputs.enableRandomRipples.value;
-				const randomRippleRate = inputs.randomRippleRate.value;
-				const randomRipplesPerStep = randomRipplesEnabled && randomRippleRate > 0 ? Math.min(MAX_RANDOM_RIPPLE_RATE, randomRippleRate) * stepSeconds : 0;
-				const randomForce = basePointForce * Math.max(0, inputs.randomIntensity.value);
-				if (!randomRipplesEnabled) randomRippleProgress = 0;
+				const randomDropsEnabled = inputs.enableRandomDrops.value;
+				const randomDropRate = inputs.randomDropRate.value;
+				const randomDropsPerStep = randomDropsEnabled && randomDropRate > 0 ? Math.min(MAX_RANDOM_DROP_RATE, randomDropRate) * stepSeconds : 0;
+				const randomDropForce = basePointForce * Math.max(0, inputs.randomDropIntensity.value);
+				const randomDropIntensityVariation = Math.min(1, Math.max(0, inputs.randomDropIntensityVariation.value));
+				if (!randomDropsEnabled) randomDropProgress = 0;
 				const radius = Math.max(0, inputs.radius.value);
 				const damping = Math.max(0, inputs.decay.value) * 0.24 * stepSeconds;
 				const velocityRetention = Math.exp(-damping);
@@ -176,7 +177,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 						if (radius <= 0 || distance < 1e-7) continue;
 						const speed = Math.min(MAX_POINTER_SPEED, distance / Math.max(0.001, endTime - startTime));
 						// 線分ごとに一度だけ加える速度の変化を、1ステップ分の高さの差に換える。
-						forcingValues.set({ start, end, force: POINTER_VELOCITY_IMPULSE_SCALE * speed * stepSeconds * pointerMovementIntensity });
+						forcingValues.set({ start, end, force: POINTER_VELOCITY_IMPULSE_SCALE * speed * stepSeconds * pointerTrailIntensity });
 						encodedForcings.set(forcingBytes, writtenForcings++ * forcingBytes.byteLength);
 					}
 					const strokeCount = writtenForcings - forcingOffset;
@@ -184,19 +185,21 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 					while (consumedClicks < pendingClicks.length && pendingClicks[consumedClicks].time <= stepTime + 1e-9) {
 						const { position } = pendingClicks[consumedClicks++];
 						if (radius <= 0) continue;
-						forcingValues.set({ start: position, end: position, force: clickForce });
+						forcingValues.set({ start: position, end: position, force: clickDropForce });
 						encodedForcings.set(forcingBytes, writtenForcings++ * forcingBytes.byteLength);
 					}
 					// 水面が静止している間も固定ステップで次の発生まで進め、描画回数による頻度の違いを避ける。
-					randomRippleProgress += randomRipplesPerStep;
-					if (randomRippleProgress >= 1 - 1e-9) {
-						randomRippleProgress = Math.max(0, randomRippleProgress - 1);
+					randomDropProgress += randomDropsPerStep;
+					if (randomDropProgress >= 1 - 1e-9) {
+						randomDropProgress = Math.max(0, randomDropProgress - 1);
 						// 強さが0のときも発生順は進め、強さの変更で後続の位置が変わらないようにする。
-						const rippleIndex = nextRandomRippleIndex++;
-						if (randomForce > 0 && radius > 0) {
-							const random = seedrandom(`${RANDOM_RIPPLE_SEED}:${rippleIndex}`);
+						const randomDropIndex = nextRandomDropIndex++;
+						if (randomDropForce > 0 && radius > 0) {
+							const random = seedrandom(`${RANDOM_DROP_SEED}:${randomDropIndex}`);
 							const position = [(2 * random() - 1) * halfExtent[0], (2 * random() - 1) * halfExtent[1]];
-							forcingValues.set({ start: position, end: position, force: randomForce });
+							// ばらつきを設定しても位置が変わらないよう、座標を決めてから強さの乱数を引く。
+							const intensityMultiplier = randomDropIntensityVariation > 0 ? 1 + (2 * random() - 1) * randomDropIntensityVariation : 1;
+							forcingValues.set({ start: position, end: position, force: randomDropForce * intensityMultiplier });
 							encodedForcings.set(forcingBytes, writtenForcings++ * forcingBytes.byteLength);
 						}
 					}
@@ -247,8 +250,8 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 				pendingClicks.length = 0;
 				clickHistoryStartTime = null;
 				lastObservedClick = null;
-				randomRippleProgress = 0;
-				nextRandomRippleIndex = 0;
+				randomDropProgress = 0;
+				nextRandomDropIndex = 0;
 				elapsedRemainder = 0;
 				resetPending = true;
 			},

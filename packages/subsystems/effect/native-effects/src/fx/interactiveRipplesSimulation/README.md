@@ -1,26 +1,27 @@
-# Cursor Ripples
+# Interactive Ripples Simulation
 
 クリックした位置や自動で選んだ位置から円形の波紋が広がり、ポインターを動かすと軌跡に沿って波が生じます。すでに起きた波は広がりながら減衰します。
 
-`Click Intensity`、`Pointer Movement Intensity`、`Random Intensity` の既定は `1` 倍です。変更後に発生する波から適用し、`0` ではその入力による新しい波の発生を止めます。
+`Click Drop Intensity`、`Pointer Trail Intensity`、`Random Drop Intensity` の既定は `1` 倍です。変更後に発生する波から適用し、`0` ではその入力による新しい波の発生を止めます。
 
-## Click
+## Click Drop
 
-- `React to Clicks` は描画領域内のクリックやタップに反応します。押すたびに1回波を起こします。既定はオンです。
-- `Click Intensity` は押下で加える力の倍率です。
+- `Enable Click Drop` は描画領域内のクリックやタップに反応します。押すたびに1回波を起こします。既定はオンです。
+- `Click Drop Intensity` は押下で加える力の倍率です。
 
-## Pointer Movement
+## Pointer Trail
 
-- `React to Pointer Movement` はポインターの移動に反応します。連続した移動は線分全体にブラシを通します。既定はオンです。
-- `Pointer Movement Intensity` は、上限付きの移動速度から求めた力に掛ける倍率です。
+- `Enable Pointer Trail` はポインターの移動に反応します。連続した移動は線分全体にブラシを通します。既定はオンです。
+- `Pointer Trail Intensity` は、上限付きの移動速度から求めた力に掛ける倍率です。
 
-## Random Ripples
+## Random Drops
 
-- `Enable Random Ripples` はランダムな位置からの自動発生を有効にします。既定はオフです。
-- `Random Intensity` は自動発生する波紋の強さの倍率です。
-- `Rate` は内容時刻1秒あたりの発生数です。範囲は `0`〜`10`、既定値は `1` です。`2` なら0.5秒ごとに波紋が1つ発生し、`0` では発生間隔の計算も止まります。
+- `Enable Random Drops` はランダムな位置からの自動発生を有効にします。既定はオフです。
+- `Random Drop Intensity` は自動発生する波紋の強さの倍率です。
+- `Random Drop Intensity Variation` は、自動発生する波紋ごとに強さがばらつく幅です。範囲は `0`〜`1`、既定値は `0` です。`0.3` なら、各波紋の発生時に `Random Drop Intensity` の `0.7`〜`1.3` 倍の範囲から一様に強さを選びます。
+- `Random Drop Rate` は内容時刻1秒あたりの発生数です。範囲は `0`〜`30`、既定値は `1` です。`2` なら0.5秒ごとに波紋が1つ発生し、`0` では発生間隔の計算も止まります。
 
-有効にすると1周期後から発生します。描画履歴をリセットすると発生間隔と位置の順序が初期化されます。位置は固定seedと発生順で決まります。
+有効にすると1周期後から発生します。波紋の位置と強さに使う乱数は、固定seedと発生順で決まります。描画履歴をリセットすると発生周期と順序が最初から始まります。
 
 ## Wave
 

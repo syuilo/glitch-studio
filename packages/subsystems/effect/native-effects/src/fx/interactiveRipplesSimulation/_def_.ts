@@ -1,16 +1,16 @@
 import { defineNativeEffect } from '@gs/subsystems_effect_shared/effect-definition.ts';
 
-export const MAX_RANDOM_RIPPLE_RATE = 10;
+export const MAX_RANDOM_DROP_RATE = 30;
 
 export default defineNativeEffect({
-	displayName: 'Cursor Ripples',
+	displayName: 'Interactive Ripples Simulation',
 	summary: {
 		'ja-JP': 'ポインターの移動・クリックやランダムな位置から水面の波を起こし、歪みに使える変位のベクトル場として出力します。',
 		'en-US': 'Generates a displacement field from water-like ripples triggered by pointer input or emitted at random positions.',
 	},
 	kind: 'generate',
 	dependsOnRenderHistory: true,
-	tags: ['temporal', 'interactive', 'distortion'],
+	tags: ['simulation', 'interactive', 'distortion'],
 	thumbnail: { mode: 'none' },
 	staticSettingDefs: {
 		simulationQuality: {
@@ -20,39 +20,44 @@ export default defineNativeEffect({
 		},
 	},
 	paramDefs: {
-		reactToClicks: {
+		enableClickDrop: {
 			dataType: { kind: 'bool' },
-			ui: { label: 'React to Clicks', control: {} },
+			ui: { label: 'Enable Click Drop', control: {} },
 			defaultValue: true,
 		},
-		clickIntensity: {
+		clickDropIntensity: {
 			dataType: { kind: 'scalar' },
-			ui: { label: 'Click Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
+			ui: { label: 'Click Drop Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
 			defaultValue: 1,
 		},
-		reactToPointerMovement: {
+		enablePointerTrail: {
 			dataType: { kind: 'bool' },
-			ui: { label: 'React to Pointer Movement', control: {} },
+			ui: { label: 'Enable Pointer Trail', control: {} },
 			defaultValue: true,
 		},
-		pointerMovementIntensity: {
+		pointerTrailIntensity: {
 			dataType: { kind: 'scalar' },
-			ui: { label: 'Pointer Movement Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
+			ui: { label: 'Pointer Trail Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
 			defaultValue: 1,
 		},
-		enableRandomRipples: {
+		enableRandomDrops: {
 			dataType: { kind: 'bool' },
-			ui: { label: 'Enable Random Ripples', control: {} },
+			ui: { label: 'Enable Random Drops', control: {} },
 			defaultValue: false,
 		},
-		randomIntensity: {
+		randomDropIntensity: {
 			dataType: { kind: 'scalar' },
-			ui: { label: 'Random Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
+			ui: { label: 'Random Drop Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
 			defaultValue: 1,
 		},
-		randomRippleRate: {
+		randomDropIntensityVariation: {
 			dataType: { kind: 'scalar' },
-			ui: { label: 'Rate', control: { controlType: 'range', min: 0, max: MAX_RANDOM_RIPPLE_RATE, step: 0.1 } },
+			ui: { label: 'Random Drop Intensity Variation', control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
+			defaultValue: 0,
+		},
+		randomDropRate: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Random Drop Rate', control: { controlType: 'range', min: 0, max: MAX_RANDOM_DROP_RATE, step: 0.1 } },
 			defaultValue: 1,
 		},
 		intensity: {
@@ -73,9 +78,9 @@ export default defineNativeEffect({
 	},
 	ui: {
 		parameterLayout: [
-			{ type: 'section', id: 'click', label: 'Click', children: ['reactToClicks', 'clickIntensity'] },
-			{ type: 'section', id: 'pointerMovement', label: 'Pointer Movement', children: ['reactToPointerMovement', 'pointerMovementIntensity'] },
-			{ type: 'section', id: 'randomRipples', label: 'Random Ripples', children: ['enableRandomRipples', 'randomIntensity', 'randomRippleRate'] },
+			{ type: 'section', id: 'clickDrop', label: 'Click Drop', children: ['enableClickDrop', 'clickDropIntensity'] },
+			{ type: 'section', id: 'pointerTrail', label: 'Pointer Trail', children: ['enablePointerTrail', 'pointerTrailIntensity'] },
+			{ type: 'section', id: 'randomDrops', label: 'Random Drops', children: ['enableRandomDrops', 'randomDropIntensity', 'randomDropIntensityVariation', 'randomDropRate'] },
 			{ type: 'section', id: 'wave', label: 'Wave', children: ['intensity', 'decay', 'radius'] },
 		],
 	},

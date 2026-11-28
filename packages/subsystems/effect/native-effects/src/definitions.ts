@@ -41,7 +41,6 @@ import composeVectorPolar from './fx/composeVectorPolar/_def_.ts';
 import contentErrorPropagation from './fx/contentErrorPropagation/_def_.ts';
 import contrast from './fx/contrast/_def_.ts';
 import cornerPeel from './fx/cornerPeel/_def_.ts';
-import cursorRipples from './fx/cursorRipples/_def_.ts';
 import dataBlend from './fx/dataBlend/_def_.ts';
 import dataMix from './fx/dataMix/_def_.ts';
 import datamosh from './fx/datamosh/_def_.ts';
@@ -80,6 +79,7 @@ import image from './fx/image/_def_.ts';
 import imageMorph from './fx/imageMorph/_def_.ts';
 import imageStack from './fx/imageStack/_def_.ts';
 import imageTrap from './fx/imageTrap/_def_.ts';
+import interactiveRipplesSimulation from './fx/interactiveRipplesSimulation/_def_.ts';
 import invert from './fx/invert/_def_.ts';
 import irisWipe from './fx/irisWipe/_def_.ts';
 import jpegCompression from './fx/jpegCompression/_def_.ts';
@@ -228,7 +228,6 @@ export const nativeEffectDefinitions = {
 	contentErrorPropagation,
 	contrast,
 	cornerPeel,
-	cursorRipples,
 	dataBlend,
 	dataMix,
 	datamosh,
@@ -267,6 +266,7 @@ export const nativeEffectDefinitions = {
 	imageMorph,
 	imageStack,
 	imageTrap,
+	interactiveRipplesSimulation,
 	invert,
 	irisWipe,
 	jpegCompression,

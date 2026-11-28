@@ -11,7 +11,7 @@ import { buildPortableNodesEffectRuntime } from '../build/runtime.mjs';
 import { implementation } from './helpers/load.mjs';
 import { fixture, parameter, shaderDefinition } from './helpers/fixture.mjs';
 
-const { preparePortableNodesEffect, encodePortableNodesEffect, createPortableNodesEffectFiles, fill, image, symbols, clickGradient, clickRipple, colorRamp, cursorRipples, vectorChromaticAberration } = implementation;
+const { preparePortableNodesEffect, encodePortableNodesEffect, createPortableNodesEffectFiles, fill, image, symbols, clickGradient, clickRipple, colorRamp, interactiveRipplesSimulation, vectorChromaticAberration } = implementation;
 
 function observeCanvasFrames(report) {
 	const queuesByContext = new WeakMap();
@@ -114,7 +114,7 @@ test('runs exported artifacts with responsive pixels independent inputs and reco
 	await buildPortableNodesEffectCatalog(catalog);
 	const artifacts = new Map();
 	async function add(name, input, executionTarget = 'worker') {
-		const prepared = preparePortableNodesEffect(input, { fill, image, symbols, clickGradient, clickRipple, colorRamp, cursorRipples, vectorChromaticAberration });
+		const prepared = preparePortableNodesEffect(input, { fill, image, symbols, clickGradient, clickRipple, colorRamp, interactiveRipplesSimulation, vectorChromaticAberration });
 		const runtime = await buildPortableNodesEffectRuntime(catalog, { ...prepared.runtimeRequirements, executionTarget });
 		const tagName = `gs-nodes-effect-${name}`;
 		const archive = createPortableNodesEffectFiles(await encodePortableNodesEffect(prepared, 'zip'), runtime, tagName);
@@ -200,19 +200,19 @@ test('runs exported artifacts with responsive pixels independent inputs and reco
 	// 【Web Componentは描画間に取得したポインターの軌跡をEffectへ渡す】
 	// DOMで取得した位置が軌跡全体の描画に反映されることを、検証用グラフの出力画素から確認する。
 	// 退出と再進入で軌跡が分かれ、表示休止から復帰すると描画履歴が消えることも検証する。
-	const cursor = fixture();
+	const interactiveRipplesSimulationFixture = fixture();
 	const stripe = shaderDefinition('fn main(position: vec2f) -> Output { return Output(vec4f(vec3f(0.5 + 0.45 * sin(position.y * 100.0)), 1.0)); }');
 	const connect = nodeId => ({ inputSource: 'node', source: { nodeId, outputPort: 'output' }, sampling: { fitMode: 'stretch', wrapMode: 'clamp', filterMode: 'linear' } });
-	cursor.nodesEffect.nodes = [
+	interactiveRipplesSimulationFixture.nodesEffect.nodes = [
 		{ id: 'stripe', effectSource: { type: 'inlineCustomShaderEffect', customShaderEffect: stripe }, params: {} },
-		{ id: 'cursor', effectSource: { type: 'nativeEffect', id: 'cursorRipples' }, params: {} },
+		{ id: 'interactiveRipplesSimulation', effectSource: { type: 'nativeEffect', id: 'interactiveRipplesSimulation' }, params: {} },
 		{ id: 'distort', effectSource: { type: 'nativeEffect', id: 'vectorChromaticAberration' }, params: {
-			input: connect('stripe'), vector: connect('cursor'), amount: { inputSource: 'literal', value: 1 }, samples: { inputSource: 'literal', value: 1 },
+			input: connect('stripe'), vector: connect('interactiveRipplesSimulation'), amount: { inputSource: 'literal', value: 1 }, samples: { inputSource: 'literal', value: 1 },
 			rStrength: { inputSource: 'literal', value: 1.1 }, gStrength: { inputSource: 'literal', value: 1 }, bStrength: { inputSource: 'literal', value: 0.9 },
 		} },
 	];
-	cursor.nodesEffect.outputSources = { output: { nodeId: 'distort', outputPort: 'output' } };
-	await add('cursorripples', cursor);
+	interactiveRipplesSimulationFixture.nodesEffect.outputSources = { output: { nodeId: 'distort', outputPort: 'output' } };
+	await add('interactiveripplessimulation', interactiveRipplesSimulationFixture);
 	const solid = fixture();
 	const tint = parameter('color', [0.5, 0, 0, 0.5], 'tint');
 	solid.nodesEffect.paramDefs = { tint };
