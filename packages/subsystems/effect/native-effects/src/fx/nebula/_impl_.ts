@@ -1,9 +1,9 @@
 import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import { createFullscreenEffect } from '../../fullscreen-effect.ts';
-import seedrandom from 'seedrandom';
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { createColorRampBindings } from '@gs/shared/gpu/color-ramp.ts';
 import { getSpatialHalfExtent } from '@gs/shared/spatial-coordinate.ts';
+import { normalizeRandomSeed, randomAt } from '@gs/shared/utility/random-at.ts';
 import code, { uniforms as codeUniforms } from './shader.wgsl?shader';
 import type definition from './_def_.ts';
 
@@ -30,11 +30,10 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			inputs,
 			internalLayouts: [uniformLayout, colorRamp.layout],
 			bindResources(pass) {
-				const seed = Number.isFinite(inputs.seed.value) ? inputs.seed.value : 0;
+				const seed = normalizeRandomSeed(inputs.seed.value);
 				if (previousSeed !== seed) {
 					// Seedはf32へ丸めずCPUで扱う。描画順やフレームごとの乱数に依存させない。
-					const random = seedrandom(String(seed));
-					uniformValues.set({ seedOffset: [random() * 256, random() * 256, random() * 256] });
+					uniformValues.set({ seedOffset: [randomAt(0, seed) * 256, randomAt(1, seed) * 256, randomAt(2, seed) * 256] });
 					previousSeed = seed;
 				}
 				const time = boundedValue(inputs.time.value, -1e9, 1e9, 0);

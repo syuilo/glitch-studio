@@ -34,7 +34,7 @@ Size ReferenceはDensityの見た目の基準を変え、Coordinatesの共通単
 | Lacunarity | 次の段の周波数倍率。0〜8に制限し、XYと時間軸に適用する |
 | Octave Rotation | 次の段へ進むたびにXY座標を時計回りに回転。1 turnで1周 |
 | Time | ノイズの第3軸。式に`TIME`を指定すると連続的に変化する |
-| Seed | ノイズの配置を決める値 |
+| Seed | ノイズの配置を決める整数。小数部は切り捨て、安全な整数の範囲外では `0` を使う |
 | Output Min / Max | 正規化したノイズの出力範囲。負値・1超・逆順にも対応する |
 
 Coordinates・Density・Offset・Gain・Lacunarity・Ping Pong Strength・Flow Strength・Output Min / Maxは画素ごとのノード入力に対応する。他は画面全体で共通の通常パラメータで、式・アニメーションを使える。Timeは長時間の再生でも16bitの場へ丸めないよう、32bitのuniformとして渡す。Flow PhaseもCPUで1 turn以内へ折り返してから回転のcos/sinを計算し、32bitのuniformとして渡す。SeedもCPU上で扱い、32bitへ丸める前にノイズ座標のオフセットへ変換する。

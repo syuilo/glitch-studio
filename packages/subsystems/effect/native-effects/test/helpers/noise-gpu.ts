@@ -5,7 +5,6 @@ import vertexCode from '@gs/shared/gpu/vertex.wgsl?raw';
 import { constantShaderInput, textureShaderInput } from '@gs/shared/gpu/shader-input.ts';
 import type { NativeParameterValues } from '../../src/multipass.ts';
 import type { ShaderInput } from '@gs/shared/gpu/shader-input.ts';
-import seedrandom from 'seedrandom';
 import { verifyFlowNoiseKernel } from './flow-noise-gpu.ts';
 
 const implementation = nativeEffectProbe(definition, implementationNative);
@@ -238,6 +237,17 @@ export async function run() {
 				checks.push(`${label} output ranges`);
 			}
 
+			// 【Seedは小数部を除き、安全な整数の上位ビットまで使う】
+			// 式で負の小数を受け取っても0方向に整数化し、2^32離れたSeedは区別する。
+			const largeNegativeSeed = -4_294_967_297;
+			const negativeSeedPattern = await render({ seed: largeNegativeSeed });
+			compare(await render({ seed: largeNegativeSeed - 0.75 }), negativeSeedPattern, 'fractional seed truncates toward zero');
+			const lowBitsSeedPattern = await render({ seed: -1 });
+			assert(negativeSeedPattern.some((value, index) => Math.abs(value - lowBitsSeedPattern[index]) > 0.01), 'seed retains bits above 32');
+			const defaultSeedPattern = await render({ seed: 0 });
+			compare(await render({ seed: Number.MAX_SAFE_INTEGER + 1 }), defaultSeedPattern, 'out-of-range seed uses zero');
+			checks.push(`${precisionLabel} integer seed normalization and high bits`);
+
 			// 【全段で共通のFlow Phaseは1 turnで同じ模様へ戻る】
 			// 非整数のLacunarityや座標の回転があっても、時間軸と位相を混ぜずに周期を保つ。
 			// f32へ丸める前に位相を折り返すことを、大きい値と負値でも検証する。
@@ -306,8 +316,8 @@ export async function run() {
 			// 【Perlinの格子点は中立値、Worleyは既知の最近点までのユークリッド距離になる】
 			// hashや探索ループをテストへ複製せず、既知の格子点と固定の距離標本で
 			// 別方式への誤った分岐・距離の二乗の返却・負のセルの取り扱いを検出する。
-			const random = seedrandom('31');
-			const seedOffset = [Math.fround(random() * 256), Math.fround(random() * 256), Math.fround(random() * 256)];
+			// Seed 31をuniformへ書き込んだときのf32参照値で、入力座標のオフセットを相殺する。
+			const seedOffset = [91.1388168334961, 237.0043487548828, 189.1650390625];
 			const at = async (noiseType: Parameters['noiseType'], point: readonly [number, number, number]) => (await sample({
 				noiseType, seed: 31, coordinateSource: 'input', density: vector([1, 1]), octaves: 1,
 				coordinates: vector([point[0] - seedOffset[0], point[1] - seedOffset[1]]), time: point[2] - seedOffset[2],

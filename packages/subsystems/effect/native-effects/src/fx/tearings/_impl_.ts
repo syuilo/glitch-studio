@@ -2,7 +2,7 @@ import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/
 import { createFullscreenEffect } from '../../fullscreen-effect.ts';
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { getSizeReferenceLength } from '@gs/shared/size-reference.ts';
-import seedrandom from 'seedrandom';
+import { normalizeRandomSeed, randomAt } from '@gs/shared/utility/random-at.ts';
 import code, { uniforms as codeUniforms } from './shader.wgsl?shader';
 import type definition from './_def_.ts';
 
@@ -26,13 +26,17 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			sampling: 'level0',
 			bindResources(pass) {
 				const amount = Math.min(maxTearings, Math.max(0, Math.trunc(inputs.amount.value)));
-				const rnd = seedrandom(inputs.seed.value.toString());
-				for (let i = 0; i < amount; i++) {
-					const offset = i * 4;
+				const seed = normalizeRandomSeed(inputs.seed.value);
+				const strength = inputs.strength.value;
+				const size = inputs.size.value / 100;
+				for (let bandIndex = 0; bandIndex < amount; bandIndex++) {
+					// Amountを増減しても同じ帯番号には同じ位置・ずれ・幅を割り当てる。
+					const sampleIndex = bandIndex * 3;
+					const offset = bandIndex * 4;
 					// 帯の中心もシェーダーと同じ[-1, 1]の座標で渡す。
-					shifts[offset] = rnd() * 2 - 1;
-					shifts[offset + 1] = (1 - rnd() * 2) * inputs.strength.value;
-					shifts[offset + 2] = rnd() * (inputs.size.value / 100) * 0.5;
+					shifts[offset] = randomAt(sampleIndex, seed) * 2 - 1;
+					shifts[offset + 1] = (1 - randomAt(sampleIndex + 1, seed) * 2) * strength;
+					shifts[offset + 2] = randomAt(sampleIndex + 2, seed) * size * 0.5;
 				}
 				const referenceLength = getSizeReferenceLength(inputs.sizeReference.value, resolution);
 				uniformValues.set({

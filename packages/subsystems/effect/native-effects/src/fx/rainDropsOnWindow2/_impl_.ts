@@ -2,7 +2,7 @@ import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/
 import { createFullscreenEffect } from '../../fullscreen-effect.ts';
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { getSizeReferenceLength } from '@gs/shared/size-reference.ts';
-import seedrandom from 'seedrandom';
+import { normalizeRandomSeed, randomAt } from '@gs/shared/utility/random-at.ts';
 import code, { uniforms as codeUniforms } from './shader.wgsl?shader';
 import type definition from './_def_.ts';
 
@@ -14,7 +14,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 		const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] });
 		const group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniformBuffer } }] });
 
-		let previousSeed: number;
+		let previousSeed: number | null = null;
 		return createFullscreenEffect(context, {
 			code,
 			schema: { input: 'color' },
@@ -22,11 +22,11 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			internalLayouts: [layout],
 			sampling: 'level0',
 			bindResources(pass) {
-				if (inputs.seed.value !== previousSeed) {
-					previousSeed = inputs.seed.value;
-					// Keep the full seed on the CPU instead of losing precision in an f32.
-					const random = seedrandom(String(previousSeed));
-					uniformValues.set({ seed: [random() * 256, random() * 256] });
+				const seed = normalizeRandomSeed(inputs.seed.value);
+				if (seed !== previousSeed) {
+					// f32への変換でSeedの精度を失わないよう、CPUで配置用の値を先に求める。
+					uniformValues.set({ seed: [randomAt(0, seed) * 256, randomAt(1, seed) * 256] });
+					previousSeed = seed;
 				}
 				const referenceLength = getSizeReferenceLength(inputs.sizeReference.value, resolution);
 				uniformValues.set({

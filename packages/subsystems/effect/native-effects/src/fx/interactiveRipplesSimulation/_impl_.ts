@@ -1,6 +1,6 @@
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { getSpatialHalfExtent } from '@gs/shared/spatial-coordinate.ts';
-import seedrandom from 'seedrandom';
+import { randomAt } from '@gs/shared/utility/random-at.ts';
 import type { EffectPointerClick, EffectPointerStrokeSegment, NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import displacementCode, { uniforms as displacementUniforms } from './displacement.wgsl?shader';
 import waveCode, { structs, uniforms as waveUniforms } from './wave.wgsl?shader';
@@ -21,8 +21,10 @@ const WAVE_SPEED = 0.33;
 const MAX_POINTER_SPEED = 2;
 const POINTER_VELOCITY_IMPULSE_SCALE = 1.5;
 const POINT_VELOCITY_IMPULSE = 3;
-const RANDOM_DROP_SEED = 'interactiveRipplesSimulation';
 const SETTLED_DAMPING = -Math.log(1e-6);
+
+// 位置と強さに別のseedを割り当て、強さのばらつきを変えても同じ発生順で位置を再現できるようにする。
+const randomDropSeeds = { positionX: 0x243f6a88, positionY: 0x85a308d3, intensity: 0x13198a2e };
 
 const implementation: NativeEffectImplementation<typeof definition.paramDefs, never, typeof definition.staticSettingDefs> = {
 	async init({ device, resolution, inputs, outputTextures, defaultVertexShaderModule, resources }) {
@@ -195,10 +197,13 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 						// 強さが0のときも発生順は進め、強さの変更で後続の位置が変わらないようにする。
 						const randomDropIndex = nextRandomDropIndex++;
 						if (randomDropForce > 0 && radius > 0) {
-							const random = seedrandom(`${RANDOM_DROP_SEED}:${randomDropIndex}`);
-							const position = [(2 * random() - 1) * halfExtent[0], (2 * random() - 1) * halfExtent[1]];
-							// ばらつきを設定しても位置が変わらないよう、座標を決めてから強さの乱数を引く。
-							const intensityMultiplier = randomDropIntensityVariation > 0 ? 1 + (2 * random() - 1) * randomDropIntensityVariation : 1;
+							const position = [
+								(2 * randomAt(randomDropIndex, randomDropSeeds.positionX) - 1) * halfExtent[0],
+								(2 * randomAt(randomDropIndex, randomDropSeeds.positionY) - 1) * halfExtent[1],
+							];
+							const intensityMultiplier = randomDropIntensityVariation > 0
+								? 1 + (2 * randomAt(randomDropIndex, randomDropSeeds.intensity) - 1) * randomDropIntensityVariation
+								: 1;
 							forcingValues.set({ start: position, end: position, force: randomDropForce * intensityMultiplier });
 							encodedForcings.set(forcingBytes, writtenForcings++ * forcingBytes.byteLength);
 						}

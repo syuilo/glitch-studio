@@ -1,9 +1,9 @@
 import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import { createFullscreenEffect } from '../../fullscreen-effect.ts';
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
-import seedrandom from 'seedrandom';
 import { getSpatialHalfExtent } from '@gs/shared/spatial-coordinate.ts';
 import { getSizeReferenceLength } from '@gs/shared/size-reference.ts';
+import { normalizeRandomSeed, randomAt } from '@gs/shared/utility/random-at.ts';
 import code, { uniforms as codeUniforms } from './shader.shader.ts?shader';
 import type definition from './_def_.ts';
 
@@ -30,11 +30,11 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			internalLayouts: [layout],
 			sampling: 'level0',
 			bindResources(pass) {
-				if (inputs.seed.value !== previousSeed) {
-					previousSeed = inputs.seed.value;
+				const seed = normalizeRandomSeed(inputs.seed.value);
+				if (seed !== previousSeed) {
 					// 大きなSeedもf32へ丸めずCPUで扱い、ノイズ座標は精度を保てる範囲に置く。
-					const random = seedrandom(String(previousSeed));
-					uniformValues.set({ seedOffset: [random() * 256, random() * 256, random() * 256] });
+					uniformValues.set({ seedOffset: [randomAt(0, seed) * 256, randomAt(1, seed) * 256, randomAt(2, seed) * 256] });
+					previousSeed = seed;
 				}
 				const referenceLength = getSizeReferenceLength(inputs.sizeReference.value, resolution);
 				const rotation = inputs.octaveRotation.value * 2 * Math.PI;
