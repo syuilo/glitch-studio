@@ -6,7 +6,7 @@ struct WaveStep {
 	radius: f32,
 	forcingOffset: u32,
 	strokeCount: u32,
-	clickCount: u32,
+	pointCount: u32,
 };
 
 struct WaveForcing {
@@ -28,12 +28,12 @@ fn heightAt(cell: vec2i) -> f32 {
 fn brushWeight(delta: vec2f) -> f32 {
 	let normalizedDistanceSquared = dot(delta, delta) / (step.radius * step.radius);
 	if (normalizedDistanceSquared >= 1.0) { return 0.0; }
-	// 円形の押下と線分上のブラシで、端が滑らかに0になる同じガウス分布を使う。
+	// 円形の点波源と線分上のブラシで、端が滑らかに0になる同じガウス分布を使う。
 	let cutoff = 0.0001234098; // exp(-9)
 	return (exp(-9.0 * normalizedDistanceSquared) - cutoff) / (1.0 - cutoff);
 }
 
-fn pointerForce(point: vec2f) -> f32 {
+fn waveSourceForce(point: vec2f) -> f32 {
 	var force = 0.0;
 	for (var i = 0u; i < step.strokeCount; i++) {
 		let segment = forcings[step.forcingOffset + i];
@@ -43,10 +43,10 @@ fn pointerForce(point: vec2f) -> f32 {
 		// 同じステップ内で線分の端が重なっても、入力サンプル数に応じて波を強くしない。
 		force = max(force, brushWeight(delta) * segment.force);
 	}
-	for (var i = 0u; i < step.clickCount; i++) {
-		let click = forcings[step.forcingOffset + step.strokeCount + i];
-		// 押下は独立した波源なので、同じ場所の移動や別の押下と重なっても力を加える。
-		force += brushWeight(point - click.start) * click.force;
+	for (var i = 0u; i < step.pointCount; i++) {
+		let pointSource = forcings[step.forcingOffset + step.strokeCount + i];
+		// 各点波源は独立しているので、同じ場所の移動や別の波源と重なっても力を加える。
+		force += brushWeight(point - pointSource.start) * pointSource.force;
 	}
 	return force;
 }
@@ -65,5 +65,5 @@ fn propagate(@builtin(global_invocation_id) invocation: vec3u) {
 	let uv = (vec2f(invocation.xy) + 0.5) / vec2f(step.gridSize);
 	let point = (uv - 0.5) * vec2f(1.0, -1.0) * step.spatialExtent;
 	// ひとつ前の高さは同じセルだけを読むので、計算後の高さでその場で上書きできる。
-	previousHeight[index] = height + velocity + dot(curvature, step.waveWeights) - pointerForce(point);
+	previousHeight[index] = height + velocity + dot(curvature, step.waveWeights) - waveSourceForce(point);
 }

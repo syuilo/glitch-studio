@@ -19,10 +19,14 @@ async function createRipple(gpu: EffectGpuContext, width: number, height: number
 	const reactToPointerMovement = { kind: 'value' as const, value: Boolean(definition.paramDefs.reactToPointerMovement.defaultValue) };
 	const clickIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.clickIntensity.defaultValue) };
 	const pointerMovementIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.pointerMovementIntensity.defaultValue) };
+	const enableRandomRipples = { kind: 'value' as const, value: Boolean(definition.paramDefs.enableRandomRipples.defaultValue) };
+	const randomIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.randomIntensity.defaultValue) };
+	const randomRippleRate = { kind: 'value' as const, value: Number(definition.paramDefs.randomRippleRate.defaultValue) };
 	const effect = await createEffectInstance({
 		effectSource: { type: 'nativeEffect', id: 'cursorRipples' },
 		definitions: { getNativeEffect: () => definition, getNodesEffect: () => null, getCustomShaderEffect: () => null },
-		usedOutputPorts: new Set(['output']), resolution, inputs: { reactToClicks, reactToPointerMovement, clickIntensity, pointerMovementIntensity },
+		usedOutputPorts: new Set(['output']), resolution,
+		inputs: { reactToClicks, reactToPointerMovement, clickIntensity, pointerMovementIntensity, enableRandomRipples, randomIntensity, randomRippleRate },
 		staticSettings: simulationQuality == null ? {} : { simulationQuality },
 	}, gpu, () => ({ ...implementation, createOutputTexture: port => probe.createTexture(port, { wgpu: gpu, resolution }) }));
 	return {
@@ -32,6 +36,11 @@ async function createRipple(gpu: EffectGpuContext, width: number, height: number
 		setInputIntensities(clicks: number, pointerMovement: number) {
 			clickIntensity.value = clicks;
 			pointerMovementIntensity.value = pointerMovement;
+		},
+		setRandomRipples(enabled: boolean, intensity: number, rate: number) {
+			enableRandomRipples.value = enabled;
+			randomIntensity.value = intensity;
+			randomRippleRate.value = rate;
 		},
 		async render(time: number, timeDelta: number, pointerStrokeSegments: EffectFrameContext['pointerStrokeSegments'] = [], pointerClicks: EffectFrameContext['pointerClicks'] = []) {
 			const { device, enable32bitDataTextures } = gpu;
@@ -136,6 +145,50 @@ async function checkIndependentInputIntensities(gpu: EffectGpuContext) {
 	} finally { reference.dispose(); adjusted.dispose(); }
 }
 
+async function checkRandomRipples(gpu: EffectGpuContext) {
+	const ripple = await createRipple(gpu, 128, 72);
+	const splitFrames = await createRipple(gpu, 128, 72);
+	const interval = 24 * tick;
+	const rate = 5;
+	try {
+		for (let frame = 1; frame <= 5; frame++) {
+			const disabled = await ripple.render(frame * interval, interval * 1000);
+			check(disabled.every(value => value === 0), 'random ripples are off by default');
+		}
+		ripple.reset();
+		await ripple.render(0, 0);
+		ripple.setRandomRipples(true, 1, rate);
+		const first = await ripple.render(interval, interval * 1000);
+		check(first.some(value => Math.abs(value) > 0.001), 'random ripples emit without pointer input at the requested interval');
+
+		splitFrames.setRandomRipples(true, 1, rate);
+		const beforeFirst = await splitFrames.render(interval - tick, (interval - tick) * 1000);
+		check(beforeFirst.every(value => value === 0), 'random ripples wait for a complete interval');
+		const paused = await splitFrames.render(interval - tick, 0);
+		check(paused.every(value => value === 0), 'pausing does not advance emission');
+		const afterSplit = await splitFrames.render(interval, tick * 1000);
+		check(afterSplit.every((value, index) => value === first[index]), 'same seeded ripple at the same time across frame boundaries');
+
+		splitFrames.reset();
+		await splitFrames.render(0, 0);
+		splitFrames.setRandomRipples(true, 0, rate);
+		const muted = await splitFrames.render(interval, interval * 1000);
+		check(muted.every(value => value === 0), 'zero random intensity keeps the first ripple silent');
+		splitFrames.setRandomRipples(true, 1, rate);
+		const second = await splitFrames.render(2 * interval, interval * 1000);
+		check(second.some(value => Math.abs(value) > 0.001) && second.some((value, index) => value !== first[index]), 'successive ripples use different seeded positions');
+
+		ripple.reset();
+		await ripple.render(0, 0);
+		ripple.setRandomRipples(true, 2, 0);
+		const zeroRate = await ripple.render(interval, interval * 1000);
+		check(zeroRate.every(value => value === 0), 'zero rate stops emission');
+		ripple.setRandomRipples(true, 2, rate);
+		const restarted = await ripple.render(2 * interval, interval * 1000);
+		check(restarted.every((value, index) => Math.abs(value - 2 * first[index]) < 0.0001), 'reset repeats the first position and applies the current random intensity');
+	} finally { ripple.dispose(); splitFrames.dispose(); }
+}
+
 async function checkSimulationQualities(gpu: EffectGpuContext) {
 	const { device } = gpu;
 	const createTexture = device.createTexture.bind(device);
@@ -211,6 +264,7 @@ export async function run() {
 		await checkClickRipples(gpu);
 		await checkIndependentInputResponses(gpu);
 		await checkIndependentInputIntensities(gpu);
+		await checkRandomRipples(gpu);
 		await checkSimulationQualities(gpu);
 		const validationError = await device.popErrorScope();
 		if (validationError != null) throw new Error(validationError.message);

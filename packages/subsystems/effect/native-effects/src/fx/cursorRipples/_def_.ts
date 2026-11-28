@@ -1,10 +1,12 @@
 import { defineNativeEffect } from '@gs/subsystems_effect_shared/effect-definition.ts';
 
+export const MAX_RANDOM_RIPPLE_RATE = 10;
+
 export default defineNativeEffect({
 	displayName: 'Cursor Ripples',
 	summary: {
-		'ja-JP': 'ポインターの移動やクリックで生じる水面の波を、歪みに使える変位のベクトル場として出力します。',
-		'en-US': 'Generates a displacement field from water-like ripples triggered by pointer movement and clicks.',
+		'ja-JP': 'ポインターの移動・クリックやランダムな位置から水面の波を起こし、歪みに使える変位のベクトル場として出力します。',
+		'en-US': 'Generates a displacement field from water-like ripples triggered by pointer input or emitted at random positions.',
 	},
 	kind: 'generate',
 	dependsOnRenderHistory: true,
@@ -38,6 +40,21 @@ export default defineNativeEffect({
 			ui: { label: 'Pointer Movement Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
 			defaultValue: 1,
 		},
+		enableRandomRipples: {
+			dataType: { kind: 'bool' },
+			ui: { label: 'Enable Random Ripples', control: {} },
+			defaultValue: false,
+		},
+		randomIntensity: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Random Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
+			defaultValue: 1,
+		},
+		randomRippleRate: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Rate', control: { controlType: 'range', min: 0, max: MAX_RANDOM_RIPPLE_RATE, step: 0.1 } },
+			defaultValue: 1,
+		},
 		intensity: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Intensity', control: { controlType: 'range', min: 0, max: 20, step: 0.1 } },
@@ -58,6 +75,7 @@ export default defineNativeEffect({
 		parameterLayout: [
 			{ type: 'section', id: 'click', label: 'Click', children: ['reactToClicks', 'clickIntensity'] },
 			{ type: 'section', id: 'pointerMovement', label: 'Pointer Movement', children: ['reactToPointerMovement', 'pointerMovementIntensity'] },
+			{ type: 'section', id: 'randomRipples', label: 'Random Ripples', children: ['enableRandomRipples', 'randomIntensity', 'randomRippleRate'] },
 			{ type: 'section', id: 'wave', label: 'Wave', children: ['intensity', 'decay', 'radius'] },
 		],
 	},
