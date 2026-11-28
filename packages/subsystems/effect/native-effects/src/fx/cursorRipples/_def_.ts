@@ -3,8 +3,8 @@ import { defineNativeEffect } from '@gs/subsystems_effect_shared/effect-definiti
 export default defineNativeEffect({
 	displayName: 'Cursor Ripples',
 	summary: {
-		'ja-JP': 'ポインターの軌跡から広がる水面の波を、歪みに使える変位のベクトル場として出力します。',
-		'en-US': 'Generates a displacement field from water-like ripples along the pointer’s path.',
+		'ja-JP': 'ポインターの移動やクリックで生じる水面の波を、歪みに使える変位のベクトル場として出力します。',
+		'en-US': 'Generates a displacement field from water-like ripples triggered by pointer movement and clicks.',
 	},
 	kind: 'generate',
 	dependsOnRenderHistory: true,
@@ -18,6 +18,26 @@ export default defineNativeEffect({
 		},
 	},
 	paramDefs: {
+		reactToClicks: {
+			dataType: { kind: 'bool' },
+			ui: { label: 'React to Clicks', control: {} },
+			defaultValue: true,
+		},
+		clickIntensity: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Click Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
+			defaultValue: 1,
+		},
+		reactToPointerMovement: {
+			dataType: { kind: 'bool' },
+			ui: { label: 'React to Pointer Movement', control: {} },
+			defaultValue: true,
+		},
+		pointerMovementIntensity: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Pointer Movement Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
+			defaultValue: 1,
+		},
 		intensity: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Intensity', control: { controlType: 'range', min: 0, max: 20, step: 0.1 } },
@@ -33,6 +53,13 @@ export default defineNativeEffect({
 			ui: { label: 'Radius', control: { controlType: 'range', min: 0.015, max: 0.15, step: 0.001 } },
 			defaultValue: 0.075,
 		},
+	},
+	ui: {
+		parameterLayout: [
+			{ type: 'section', id: 'click', label: 'Click', children: ['reactToClicks', 'clickIntensity'] },
+			{ type: 'section', id: 'pointerMovement', label: 'Pointer Movement', children: ['reactToPointerMovement', 'pointerMovementIntensity'] },
+			{ type: 'section', id: 'wave', label: 'Wave', children: ['intensity', 'decay', 'radius'] },
+		],
 	},
 	primaryInputParameter: null,
 	resolutionInputParameters: [],

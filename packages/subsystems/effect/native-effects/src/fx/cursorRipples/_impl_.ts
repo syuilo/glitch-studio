@@ -1,6 +1,6 @@
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { getSpatialHalfExtent } from '@gs/shared/spatial-coordinate.ts';
-import type { EffectPointerStrokeSegment, NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
+import type { EffectPointerClick, EffectPointerStrokeSegment, NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import displacementCode, { uniforms as displacementUniforms } from './displacement.wgsl?shader';
 import waveCode, { structs, uniforms as waveUniforms } from './wave.wgsl?shader';
 import type definition from './_def_.ts';
@@ -14,9 +14,11 @@ const simulationQualityPresets: Record<SimulationQuality, { longSideCells: numbe
 };
 const MAX_CATCH_UP_SECONDS = 0.2;
 const MAX_STROKE_SEGMENTS = 128;
+const MAX_PENDING_CLICKS = 16;
 const WAVE_SPEED = 0.33;
 const MAX_POINTER_SPEED = 2;
 const POINTER_VELOCITY_IMPULSE_SCALE = 1.5;
+const CLICK_VELOCITY_IMPULSE = 3;
 const SETTLED_DAMPING = -Math.log(1e-6);
 
 const implementation: NativeEffectImplementation<typeof definition.paramDefs, never, typeof definition.staticSettingDefs> = {
@@ -25,6 +27,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		const { longSideCells, stepsPerSecond } = simulationQualityPresets[resources.simulationQuality];
 		const stepSeconds = 1 / stepsPerSecond;
 		const maxStepsPerFrame = Math.round(MAX_CATCH_UP_SECONDS * stepsPerSecond);
+		const baseClickForce = CLICK_VELOCITY_IMPULSE * stepSeconds;
 		// 勾配はStandardのセル間隔を基準に換算し、同じ水面の傾きが同じ変位になるようにする。
 		const gradientScale = 1 / (2 * simulationQualityPresets.Standard.longSideCells);
 		const halfExtent = getSpatialHalfExtent(resolution);
@@ -58,13 +61,13 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 			device.createRenderPipelineAsync({ layout: 'auto', vertex, fragment: { module: displacementModule, entryPoint: 'displacement', targets } }),
 		]);
 
-		const strokeValues = createShaderBuffer(structs.StrokeForcing);
-		const strokeSize = strokeValues.arrayBuffer.byteLength;
+		const forcingValues = createShaderBuffer(structs.WaveForcing);
+		const forcingBytes = new Uint8Array(forcingValues.arrayBuffer);
 		const outputValues = createShaderBuffer(displacementUniforms.outputParams);
 		const encodedSteps = new Uint8Array(stepStride * maxStepsPerFrame);
-		const encodedStrokes = new Uint8Array(strokeSize * MAX_STROKE_SEGMENTS);
+		const encodedForcings = new Uint8Array(forcingBytes.byteLength * (MAX_STROKE_SEGMENTS + MAX_PENDING_CLICKS));
 		const stepBuffer = device.createBuffer({ size: encodedSteps.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-		const strokeBuffer = device.createBuffer({ size: encodedStrokes.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+		const forcingBuffer = device.createBuffer({ size: encodedForcings.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 		const outputBuffer = device.createBuffer({ size: outputValues.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 		const heights = [0, 1].map(() => device.createBuffer({ size: width * height * Float32Array.BYTES_PER_ELEMENT, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }));
 		const slopes = device.createTexture({ size: { width, height }, format: output.format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
@@ -73,7 +76,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 			{ binding: 0, resource: { buffer: stepBuffer, size: stepSize } },
 			{ binding: 1, resource: { buffer } },
 			{ binding: 2, resource: { buffer: heights[1 - index] } },
-			{ binding: 3, resource: { buffer: strokeBuffer } },
+			{ binding: 3, resource: { buffer: forcingBuffer } },
 		] }));
 		const gradientGroups = heights.map(buffer => device.createBindGroup({ layout: gradient.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer } }] }));
 		const outputGroup = device.createBindGroup({ layout: displacement.getBindGroupLayout(0), entries: [
@@ -85,12 +88,34 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		const outputPass = { colorAttachments: [{ view: output.createView(), loadOp: 'clear', storeOp: 'store' }] } satisfies GPURenderPassDescriptor;
 		const isInside = ([x, y]: readonly [number, number]) => Math.abs(x) <= halfExtent[0] && Math.abs(y) <= halfExtent[1];
 		let pendingSegments: EffectPointerStrokeSegment[] = [];
+		const pendingClicks: EffectPointerClick[] = [];
+		let clickHistoryStartTime: number | null = null;
+		let lastObservedClick: { time: number; countAtTime: number } | null = null;
 		let elapsedRemainder = 0;
 		let currentHeight = 0;
 		let hasWaves = false;
 		let idleDamping = 0;
 		let lastIntensity = 0;
 		let resetPending = false;
+
+		function observeClickSnapshot(clicks: readonly EffectPointerClick[], earliestClickTime: number, acceptNewClicks: boolean) {
+			const mostRecentClick = clicks[0];
+			if (mostRecentClick == null || mostRecentClick.time < earliestClickTime) return;
+			if (acceptNewClicks) {
+				const cutoffTime = lastObservedClick?.time ?? earliestClickTime;
+				let alreadyObservedCount = lastObservedClick?.countAtTime ?? 0;
+				// 履歴は毎フレーム届くため、一度受け取った押下は再投入しない。同じ時刻の押下も古いものから数える。
+				for (let index = clicks.length - 1; index >= 0; index--) {
+					const click = clicks[index];
+					if (click.time < cutoffTime) continue;
+					if (click.time === cutoffTime && alreadyObservedCount > 0) { alreadyObservedCount--; continue; }
+					if (isInside(click.position)) pendingClicks.push(click);
+				}
+				if (pendingClicks.length > MAX_PENDING_CLICKS) pendingClicks.splice(0, pendingClicks.length - MAX_PENDING_CLICKS);
+			}
+			// 波を発生させなかった押下も記録し、反応を再開したときに波源として遡らない。
+			lastObservedClick = { time: mostRecentClick.time, countAtTime: clicks.filter(click => click.time === mostRecentClick.time).length };
+		}
 
 		function clearWaves(encoder: GPUCommandEncoder) {
 			for (const buffer of heights) encoder.clearBuffer(buffer);
@@ -103,24 +128,35 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		}
 
 		return {
-			render({ commandEncoder, time, timeDelta, pointerStrokeSegments }) {
+			render({ commandEncoder, time, timeDelta, pointerClicks, pointerStrokeSegments }) {
 				if (resetPending) clearWaves(commandEncoder);
 				const elapsed = Number.isFinite(timeDelta) ? Math.max(0, timeDelta) / 1000 : 0;
 				const accumulated = Math.min(elapsedRemainder + elapsed, maxStepsPerFrame * stepSeconds);
 				const stepCount = Math.floor((accumulated + 1e-9) / stepSeconds);
 				elapsedRemainder = Math.max(0, accumulated - stepCount * stepSeconds);
-				if (elapsed > 0 && pointerStrokeSegments != null) {
+				// 描画中に押下が遅れて届いても、現在の描画履歴の開始以降なら次のステップで使う。
+				clickHistoryStartTime ??= time - elapsed - 1e-9;
+				// 入力ごとの倍率は波源に適用し、既に合成した水面には全体のIntensityだけを適用する。
+				const clickForce = baseClickForce * Math.max(0, inputs.clickIntensity.value);
+				const pointerMovementIntensity = Math.max(0, inputs.pointerMovementIntensity.value);
+				const reactsToClicks = inputs.reactToClicks.value && clickForce > 0;
+				const reactsToPointerMovement = inputs.reactToPointerMovement.value && pointerMovementIntensity > 0;
+				if (!reactsToClicks) pendingClicks.length = 0;
+				if (pointerClicks != null) observeClickSnapshot(pointerClicks, clickHistoryStartTime, reactsToClicks && elapsed > 0);
+				if (!reactsToPointerMovement) pendingSegments.length = 0;
+				else if (elapsed > 0 && pointerStrokeSegments != null) {
 					pendingSegments = [...pendingSegments, ...pointerStrokeSegments.filter(segment => isInside(segment.start) && isInside(segment.end))].slice(-MAX_STROKE_SEGMENTS);
 				}
 				const radius = Math.max(0, inputs.radius.value);
 				const damping = Math.max(0, inputs.decay.value) * 0.24 * stepSeconds;
 				const velocityRetention = Math.exp(-damping);
 				let consumedSegments = 0;
-				let writtenSegments = 0;
+				let consumedClicks = 0;
+				let writtenForcings = 0;
 				let writtenSteps = 0;
 				for (let index = 0; index < stepCount; index++) {
 					const stepTime = time - elapsedRemainder - (stepCount - 1 - index) * stepSeconds;
-					const segmentOffset = writtenSegments;
+					const forcingOffset = writtenForcings;
 					// 線分の終点が届いたステップで全区間に力を加える。描画が遅れても線分を点に間引かない。
 					while (consumedSegments < pendingSegments.length && pendingSegments[consumedSegments].endTime <= stepTime + 1e-9) {
 						const { start, end, startTime, endTime } = pendingSegments[consumedSegments++];
@@ -128,24 +164,33 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 						if (radius <= 0 || distance < 1e-7) continue;
 						const speed = Math.min(MAX_POINTER_SPEED, distance / Math.max(0.001, endTime - startTime));
 						// 線分ごとに一度だけ加える速度の変化を、1ステップ分の高さの差に換える。
-						strokeValues.set({ start, end, force: POINTER_VELOCITY_IMPULSE_SCALE * speed * stepSeconds });
-						encodedStrokes.set(new Uint8Array(strokeValues.arrayBuffer), writtenSegments++ * strokeSize);
+					forcingValues.set({ start, end, force: POINTER_VELOCITY_IMPULSE_SCALE * speed * stepSeconds * pointerMovementIntensity });
+						encodedForcings.set(forcingBytes, writtenForcings++ * forcingBytes.byteLength);
 					}
-					const segmentCount = writtenSegments - segmentOffset;
-					if (segmentCount > 0) {
+					const strokeCount = writtenForcings - forcingOffset;
+					const clickOffset = writtenForcings;
+					while (consumedClicks < pendingClicks.length && pendingClicks[consumedClicks].time <= stepTime + 1e-9) {
+						const { position } = pendingClicks[consumedClicks++];
+						if (radius <= 0) continue;
+						forcingValues.set({ start: position, end: position, force: clickForce });
+						encodedForcings.set(forcingBytes, writtenForcings++ * forcingBytes.byteLength);
+					}
+					const clickCount = writtenForcings - clickOffset;
+					if (strokeCount + clickCount > 0) {
 						hasWaves = true;
 						idleDamping = 0;
 					} else if (hasWaves) idleDamping += damping;
 					if (!hasWaves) continue;
-					stepValues.set({ gridSize, spatialExtent, waveWeights, velocityRetention, radius, segmentOffset, segmentCount });
+					stepValues.set({ gridSize, spatialExtent, waveWeights, velocityRetention, radius, forcingOffset, strokeCount, clickCount });
 					encodedSteps.set(new Uint8Array(stepValues.arrayBuffer), writtenSteps++ * stepStride);
 				}
 				pendingSegments.splice(0, consumedSegments);
+				pendingClicks.splice(0, consumedClicks);
 				// 十分に減衰したら残りの高さを消す。実時間で判定すると一時停止中にも波が消えてしまう。
 				if (idleDamping >= SETTLED_DAMPING) { clearWaves(commandEncoder); return; }
 				if (!hasWaves) return;
 				if (writtenSteps > 0) {
-					if (writtenSegments > 0) device.queue.writeBuffer(strokeBuffer, 0, encodedStrokes, 0, writtenSegments * strokeSize);
+					if (writtenForcings > 0) device.queue.writeBuffer(forcingBuffer, 0, encodedForcings, 0, writtenForcings * forcingBytes.byteLength);
 					device.queue.writeBuffer(stepBuffer, 0, encodedSteps, 0, writtenSteps * stepStride);
 					const pass = commandEncoder.beginComputePass();
 					pass.setPipeline(propagate);
@@ -174,11 +219,14 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 			},
 			resetRenderHistory() {
 				pendingSegments = [];
+				pendingClicks.length = 0;
+				clickHistoryStartTime = null;
+				lastObservedClick = null;
 				elapsedRemainder = 0;
 				resetPending = true;
 			},
 			dispose() {
-				for (const buffer of [...heights, stepBuffer, strokeBuffer, outputBuffer]) buffer.destroy();
+				for (const buffer of [...heights, stepBuffer, forcingBuffer, outputBuffer]) buffer.destroy();
 				slopes.destroy();
 			},
 		};

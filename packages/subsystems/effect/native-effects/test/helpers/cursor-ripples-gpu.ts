@@ -15,19 +15,28 @@ function check(condition: boolean, message: string) {
 async function createRipple(gpu: EffectGpuContext, width: number, height: number, simulationQuality: SimulationQuality | null = null) {
 	const probe = nativeEffectProbe(definition, implementation);
 	const resolution = { width, height };
+	const reactToClicks = { kind: 'value' as const, value: Boolean(definition.paramDefs.reactToClicks.defaultValue) };
+	const reactToPointerMovement = { kind: 'value' as const, value: Boolean(definition.paramDefs.reactToPointerMovement.defaultValue) };
+	const clickIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.clickIntensity.defaultValue) };
+	const pointerMovementIntensity = { kind: 'value' as const, value: Number(definition.paramDefs.pointerMovementIntensity.defaultValue) };
 	const effect = await createEffectInstance({
 		effectSource: { type: 'nativeEffect', id: 'cursorRipples' },
 		definitions: { getNativeEffect: () => definition, getNodesEffect: () => null, getCustomShaderEffect: () => null },
-		usedOutputPorts: new Set(['output']), resolution, inputs: {},
+		usedOutputPorts: new Set(['output']), resolution, inputs: { reactToClicks, reactToPointerMovement, clickIntensity, pointerMovementIntensity },
 		staticSettings: simulationQuality == null ? {} : { simulationQuality },
 	}, gpu, () => ({ ...implementation, createOutputTexture: port => probe.createTexture(port, { wgpu: gpu, resolution }) }));
 	return {
 		reset: effect.resetRenderHistory,
 		dispose: effect.dispose,
-		async render(time: number, timeDelta: number, pointerStrokeSegments: EffectFrameContext['pointerStrokeSegments'] = []) {
+		setInputResponses(clicks: boolean, pointerMovement: boolean) { reactToClicks.value = clicks; reactToPointerMovement.value = pointerMovement; },
+		setInputIntensities(clicks: number, pointerMovement: number) {
+			clickIntensity.value = clicks;
+			pointerMovementIntensity.value = pointerMovement;
+		},
+		async render(time: number, timeDelta: number, pointerStrokeSegments: EffectFrameContext['pointerStrokeSegments'] = [], pointerClicks: EffectFrameContext['pointerClicks'] = []) {
 			const { device, enable32bitDataTextures } = gpu;
 			const encoder = device.createCommandEncoder();
-			effect.render({ time, timeDelta, pointerStrokeSegments }, encoder);
+			effect.render({ time, timeDelta, pointerStrokeSegments, pointerClicks }, encoder);
 			const bytesPerComponent = enable32bitDataTextures ? 4 : 2;
 			const stride = Math.ceil(width * 2 * bytesPerComponent / 256) * 256;
 			const buffer = device.createBuffer({ size: stride * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -40,6 +49,91 @@ async function createRipple(gpu: EffectGpuContext, width: number, height: number
 			} finally { buffer.destroy(); }
 		},
 	};
+}
+
+async function checkClickRipples(gpu: EffectGpuContext) {
+	const ripple = await createRipple(gpu, 128, 128);
+	const singleSnapshot = await createRipple(gpu, 128, 128);
+	const position = [0.5 / 128, 0.5 / 128] as const;
+	const click = { position, time: tick / 2 };
+	const sample = (pixels: Float16Array | Float32Array, x: number, y: number, channel: number) => pixels[(y * 128 + x) * 2 + channel];
+	try {
+		await ripple.render(3 * tick, 3 * tick * 1000);
+		await singleSnapshot.render(3 * tick, 3 * tick * 1000);
+		const first = await ripple.render(4 * tick, tick * 1000, [], [click]);
+		await singleSnapshot.render(4 * tick, tick * 1000, [], [click]);
+		const right = sample(first, 67, 63, 0);
+		const up = sample(first, 64, 60, 1);
+		check(right > 0.001 && Math.abs(up - right) < 0.0001 && sample(first, 61, 63, 0) < -0.001, 'a late click starts a circular ripple without movement');
+		check(sample(first, 77, 63, 0) === 0, 'the initial ripple is local to the click');
+
+		const later = await ripple.render(28 * tick, 24 * tick * 1000, [], [{ ...click }]);
+		const expected = await singleSnapshot.render(28 * tick, 24 * tick * 1000);
+		check(later.every((value, index) => value === expected[index]), 'the same click history does not inject the click again');
+		check(Math.abs(sample(later, 77, 63, 0)) > 0.0001, 'the ripple spreads past the brush radius');
+
+		ripple.setInputResponses(false, false);
+		const afterTurningOff = await ripple.render(29 * tick, tick * 1000, [], [click]);
+		const stillPropagating = await singleSnapshot.render(29 * tick, tick * 1000);
+		check(afterTurningOff.every((value, index) => value === stillPropagating[index]), 'switching both inputs off keeps already emitted waves');
+	} finally { ripple.dispose(); singleSnapshot.dispose(); }
+}
+
+async function checkIndependentInputResponses(gpu: EffectGpuContext) {
+	const ripple = await createRipple(gpu, 128, 72);
+	const click = { position: [0, 0.125], time: tick } as const;
+	const stroke = { start: [-0.42, -0.125], end: [0.42, -0.125], startTime: 0, endTime: tick } as const;
+	try {
+		for (const [clicks, movement] of [[true, true], [true, false], [false, true], [false, false]] as const) {
+			ripple.reset();
+			await ripple.render(0, 0);
+			ripple.setInputResponses(clicks, movement);
+			const field = await ripple.render(tick, tick * 1000, [stroke], [click]);
+			const clickDisplacement = Math.abs(field[(17 * 128 + 64) * 2 + 1]);
+			const movementDisplacement = Math.abs(field[(48 * 128 + 64) * 2 + 1]);
+			check(clicks ? clickDisplacement > 0.001 : clickDisplacement === 0, `click response=${clicks}: ${clickDisplacement}`);
+			check(movement ? movementDisplacement > 0.001 : movementDisplacement === 0, `movement response=${movement}: ${movementDisplacement}`);
+		}
+		ripple.setInputResponses(true, true);
+		check((await ripple.render(2 * tick, tick * 1000, [], [click])).every(value => value === 0), 'clicks while off are not replayed');
+		const newClick = { ...click, time: 3 * tick };
+		check((await ripple.render(3 * tick, tick * 1000, [], [newClick, click])).some(value => Math.abs(value) > 0.001), 'new clicks work after re-enabling');
+		ripple.reset();
+		await ripple.render(3 * tick, 0, [], [newClick, click]);
+		check((await ripple.render(4 * tick, tick * 1000, [], [newClick, click])).every(value => value === 0), 'a reset does not replay old click history');
+	} finally { ripple.dispose(); }
+}
+
+async function checkIndependentInputIntensities(gpu: EffectGpuContext) {
+	const reference = await createRipple(gpu, 128, 72);
+	const adjusted = await createRipple(gpu, 128, 72);
+	const click = { position: [0, 0.125], time: tick } as const;
+	const stroke = { start: [-0.42, -0.125], end: [0.42, -0.125], startTime: 0, endTime: tick } as const;
+	const clickSample = (17 * 128 + 64) * 2 + 1;
+	const movementSample = (48 * 128 + 64) * 2 + 1;
+	try {
+		const atDefault = await reference.render(tick, tick * 1000, [stroke], [click]);
+		adjusted.setInputIntensities(2, 0.5);
+		const atAdjusted = await adjusted.render(tick, tick * 1000, [stroke], [click]);
+		check(Math.abs(atDefault[clickSample]) > 0.001 && Math.abs(atAdjusted[clickSample] - 2 * atDefault[clickSample]) < 0.0001, 'click intensity scales click displacement');
+		check(Math.abs(atDefault[movementSample]) > 0.001 && Math.abs(atAdjusted[movementSample] - 0.5 * atDefault[movementSample]) < 0.0001, 'movement intensity scales stroke displacement');
+
+		// 同じ波を発生させた2つの配置の片方だけを変更し、履歴の波と新しい入力を区別する。
+		reference.reset();
+		await reference.render(0, 0);
+		reference.setInputIntensities(2, 0.5);
+		await reference.render(tick, tick * 1000, [stroke], [click]);
+		adjusted.setInputIntensities(0, 0);
+		const nextClick = { ...click, time: 2 * tick };
+		const nextStroke = { ...stroke, startTime: tick, endTime: 2 * tick };
+		const atZero = await adjusted.render(2 * tick, tick * 1000, [nextStroke], [nextClick, click]);
+		const previousWaves = await reference.render(2 * tick, tick * 1000);
+		check(atZero.every((value, index) => value === previousWaves[index]), 'zero intensities stop new waves while previous waves propagate');
+		adjusted.setInputIntensities(1, 1);
+		const restored = await adjusted.render(3 * tick, tick * 1000, [], [nextClick, click]);
+		const propagated = await reference.render(3 * tick, tick * 1000);
+		check(restored.every((value, index) => value === propagated[index]), 'restoring intensities does not replay input received at zero');
+	} finally { reference.dispose(); adjusted.dispose(); }
 }
 
 async function checkSimulationQualities(gpu: EffectGpuContext) {
@@ -114,6 +208,9 @@ export async function run() {
 				check(pixels[(64 * 96 + 32) * 2] < -0.001, 'portrait horizontal displacement with 32-bit data');
 			} finally { portrait.dispose(); }
 		}
+		await checkClickRipples(gpu);
+		await checkIndependentInputResponses(gpu);
+		await checkIndependentInputIntensities(gpu);
 		await checkSimulationQualities(gpu);
 		const validationError = await device.popErrorScope();
 		if (validationError != null) throw new Error(validationError.message);
