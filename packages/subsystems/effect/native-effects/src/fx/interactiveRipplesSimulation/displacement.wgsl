@@ -31,6 +31,5 @@ fn gradient(@builtin(position) position: vec4f) -> @location(0) vec2f {
 fn displacement(@location(0) position: vec2f) -> @location(0) vec2f {
 	let uv = position * vec2f(0.5, -0.5) + 0.5;
 	let slope = textureSampleLevel(gradientTexture, gradientSampler, uv, 0.0).rg;
-	// 波が重なっても、極端に大きな移動で画像の大半を飛び越えないようにする。
-	return clamp(slope * outputParams.intensity, vec2f(-0.15), vec2f(0.15));
+	return slope * outputParams.intensity;
 }
