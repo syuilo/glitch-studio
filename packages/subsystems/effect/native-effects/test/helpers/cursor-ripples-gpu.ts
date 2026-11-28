@@ -6,18 +6,20 @@ import implementation from '../../src/fx/cursorRipples/_impl_.ts';
 import { nativeEffectProbe } from './native-effect-probe.ts';
 
 const tick = 1 / 120;
+type SimulationQuality = typeof definition.staticSettingDefs.simulationQuality.dataType.options[number];
 
 function check(condition: boolean, message: string) {
 	if (!condition) throw new Error(message);
 }
 
-async function createRipple(gpu: EffectGpuContext, width: number, height: number) {
+async function createRipple(gpu: EffectGpuContext, width: number, height: number, simulationQuality: SimulationQuality | null = null) {
 	const probe = nativeEffectProbe(definition, implementation);
 	const resolution = { width, height };
 	const effect = await createEffectInstance({
 		effectSource: { type: 'nativeEffect', id: 'cursorRipples' },
 		definitions: { getNativeEffect: () => definition, getNodesEffect: () => null, getCustomShaderEffect: () => null },
 		usedOutputPorts: new Set(['output']), resolution, inputs: {},
+		staticSettings: simulationQuality == null ? {} : { simulationQuality },
 	}, gpu, () => ({ ...implementation, createOutputTexture: port => probe.createTexture(port, { wgpu: gpu, resolution }) }));
 	return {
 		reset: effect.resetRenderHistory,
@@ -38,6 +40,35 @@ async function createRipple(gpu: EffectGpuContext, width: number, height: number
 			} finally { buffer.destroy(); }
 		},
 	};
+}
+
+async function checkSimulationQualities(gpu: EffectGpuContext) {
+	const { device } = gpu;
+	const createTexture = device.createTexture.bind(device);
+	const textures: GPUTexture[] = [];
+	device.createTexture = descriptor => {
+		const texture = createTexture(descriptor);
+		textures.push(texture);
+		return texture;
+	};
+	try {
+		for (const [quality, longSideCells, stepsPerSecond] of [['Low', 64, 60], [null, 128, 120], ['High', 256, 240]] as const) {
+			const label = quality ?? 'default';
+			textures.length = 0;
+			const ripple = await createRipple(gpu, 192, 108, quality);
+			try {
+				check(textures.some(texture => texture.width === longSideCells && texture.height === longSideCells * 9 / 16), `${label}: aspect-ratio grid`);
+				const stepSeconds = 1 / stepsPerSecond;
+				const stroke = [{ start: [-0.42, 0], end: [0.42, 0], startTime: 0, endTime: stepSeconds / 4 }] as const;
+				const beforeStep = await ripple.render(stepSeconds * 0.75, stepSeconds * 750, stroke);
+				check(beforeStep.every(value => value === 0), `${label}: waits for a whole step`);
+				const firstStep = await ripple.render(stepSeconds, stepSeconds * 250);
+				check(firstStep.some(value => Math.abs(value) > 0.001), `${label}: starts at ${stepsPerSecond} steps per second`);
+				const afterLongFrame = await ripple.render(1 + stepSeconds, 1000);
+				check(afterLongFrame.every(Number.isFinite) && afterLongFrame.some((value, index) => value !== firstStep[index]), `${label}: can catch up after a long frame`);
+			} finally { ripple.dispose(); }
+		}
+	} finally { device.createTexture = createTexture; }
 }
 
 export async function run() {
@@ -83,6 +114,7 @@ export async function run() {
 				check(pixels[(64 * 96 + 32) * 2] < -0.001, 'portrait horizontal displacement with 32-bit data');
 			} finally { portrait.dispose(); }
 		}
+		await checkSimulationQualities(gpu);
 		const validationError = await device.popErrorScope();
 		if (validationError != null) throw new Error(validationError.message);
 	} finally { ripple.dispose(); device.destroy(); }

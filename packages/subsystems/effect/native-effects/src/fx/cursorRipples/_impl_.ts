@@ -5,22 +5,33 @@ import displacementCode, { uniforms as displacementUniforms } from './displaceme
 import waveCode, { structs, uniforms as waveUniforms } from './wave.wgsl?shader';
 import type definition from './_def_.ts';
 
-const GRID_LONG_SIDE = 128;
-const STEP_SECONDS = 1 / 120;
-const MAX_STEPS_PER_FRAME = 24;
+type SimulationQuality = typeof definition.staticSettingDefs.simulationQuality.dataType.options[number];
+
+const simulationQualityPresets: Record<SimulationQuality, { longSideCells: number; stepsPerSecond: number }> = {
+	Low: { longSideCells: 64, stepsPerSecond: 60 },
+	Standard: { longSideCells: 128, stepsPerSecond: 120 },
+	High: { longSideCells: 256, stepsPerSecond: 240 },
+};
+const MAX_CATCH_UP_SECONDS = 0.2;
 const MAX_STROKE_SEGMENTS = 128;
 const WAVE_SPEED = 0.33;
 const MAX_POINTER_SPEED = 2;
+const POINTER_VELOCITY_IMPULSE_SCALE = 1.5;
 const SETTLED_DAMPING = -Math.log(1e-6);
 
-const implementation: NativeEffectImplementation<typeof definition.paramDefs> = {
-	async init({ device, resolution, inputs, outputTextures, defaultVertexShaderModule }) {
+const implementation: NativeEffectImplementation<typeof definition.paramDefs, never, typeof definition.staticSettingDefs> = {
+	async init({ device, resolution, inputs, outputTextures, defaultVertexShaderModule, resources }) {
 		const output = outputTextures.get('output')!;
+		const { longSideCells, stepsPerSecond } = simulationQualityPresets[resources.simulationQuality];
+		const stepSeconds = 1 / stepsPerSecond;
+		const maxStepsPerFrame = Math.round(MAX_CATCH_UP_SECONDS * stepsPerSecond);
+		// 勾配はStandardのセル間隔を基準に換算し、同じ水面の傾きが同じ変位になるようにする。
+		const gradientScale = 1 / (2 * simulationQualityPresets.Standard.longSideCells);
 		const halfExtent = getSpatialHalfExtent(resolution);
 		const spatialExtent = halfExtent.map(half => 2 * half);
-		const gridSize = spatialExtent.map(extent => Math.max(1, Math.round(extent * GRID_LONG_SIDE)));
+		const gridSize = spatialExtent.map(extent => Math.max(1, Math.round(extent * longSideCells)));
 		const cellsPerUnit = gridSize.map((cells, axis) => cells === 1 ? 0 : cells / spatialExtent[axis]);
-		const waveWeights = cellsPerUnit.map(density => (WAVE_SPEED * STEP_SECONDS * density) ** 2);
+		const waveWeights = cellsPerUnit.map(density => (WAVE_SPEED * stepSeconds * density) ** 2);
 		const [width, height] = gridSize;
 		const stepValues = createShaderBuffer(waveUniforms.step);
 		const stepSize = stepValues.arrayBuffer.byteLength;
@@ -41,7 +52,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			} }),
 			device.createRenderPipelineAsync({ layout: 'auto', vertex, fragment: {
 				module: displacementModule, entryPoint: 'gradient', targets, constants: {
-					GRID_WIDTH: width, GRID_HEIGHT: height, GRADIENT_X: cellsPerUnit[0] / (2 * GRID_LONG_SIDE), GRADIENT_Y: cellsPerUnit[1] / (2 * GRID_LONG_SIDE),
+					GRID_WIDTH: width, GRID_HEIGHT: height, GRADIENT_X: cellsPerUnit[0] * gradientScale, GRADIENT_Y: cellsPerUnit[1] * gradientScale,
 				},
 			} }),
 			device.createRenderPipelineAsync({ layout: 'auto', vertex, fragment: { module: displacementModule, entryPoint: 'displacement', targets } }),
@@ -50,7 +61,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 		const strokeValues = createShaderBuffer(structs.StrokeForcing);
 		const strokeSize = strokeValues.arrayBuffer.byteLength;
 		const outputValues = createShaderBuffer(displacementUniforms.outputParams);
-		const encodedSteps = new Uint8Array(stepStride * MAX_STEPS_PER_FRAME);
+		const encodedSteps = new Uint8Array(stepStride * maxStepsPerFrame);
 		const encodedStrokes = new Uint8Array(strokeSize * MAX_STROKE_SEGMENTS);
 		const stepBuffer = device.createBuffer({ size: encodedSteps.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 		const strokeBuffer = device.createBuffer({ size: encodedStrokes.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -95,20 +106,20 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			render({ commandEncoder, time, timeDelta, pointerStrokeSegments }) {
 				if (resetPending) clearWaves(commandEncoder);
 				const elapsed = Number.isFinite(timeDelta) ? Math.max(0, timeDelta) / 1000 : 0;
-				const accumulated = Math.min(elapsedRemainder + elapsed, MAX_STEPS_PER_FRAME * STEP_SECONDS);
-				const stepCount = Math.floor((accumulated + 1e-9) / STEP_SECONDS);
-				elapsedRemainder = Math.max(0, accumulated - stepCount * STEP_SECONDS);
+				const accumulated = Math.min(elapsedRemainder + elapsed, maxStepsPerFrame * stepSeconds);
+				const stepCount = Math.floor((accumulated + 1e-9) / stepSeconds);
+				elapsedRemainder = Math.max(0, accumulated - stepCount * stepSeconds);
 				if (elapsed > 0 && pointerStrokeSegments != null) {
 					pendingSegments = [...pendingSegments, ...pointerStrokeSegments.filter(segment => isInside(segment.start) && isInside(segment.end))].slice(-MAX_STROKE_SEGMENTS);
 				}
 				const radius = Math.max(0, inputs.radius.value);
-				const damping = Math.max(0, inputs.decay.value) * 0.24 * STEP_SECONDS;
+				const damping = Math.max(0, inputs.decay.value) * 0.24 * stepSeconds;
 				const velocityRetention = Math.exp(-damping);
 				let consumedSegments = 0;
 				let writtenSegments = 0;
 				let writtenSteps = 0;
 				for (let index = 0; index < stepCount; index++) {
-					const stepTime = time - elapsedRemainder - (stepCount - 1 - index) * STEP_SECONDS;
+					const stepTime = time - elapsedRemainder - (stepCount - 1 - index) * stepSeconds;
 					const segmentOffset = writtenSegments;
 					// 線分の終点が届いたステップで全区間に力を加える。描画が遅れても線分を点に間引かない。
 					while (consumedSegments < pendingSegments.length && pendingSegments[consumedSegments].endTime <= stepTime + 1e-9) {
@@ -116,7 +127,8 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 						const distance = Math.hypot(end[0] - start[0], end[1] - start[1]);
 						if (radius <= 0 || distance < 1e-7) continue;
 						const speed = Math.min(MAX_POINTER_SPEED, distance / Math.max(0.001, endTime - startTime));
-						strokeValues.set({ start, end, force: 180 * STEP_SECONDS ** 2 * speed });
+						// 線分ごとに一度だけ加える速度の変化を、1ステップ分の高さの差に換える。
+						strokeValues.set({ start, end, force: POINTER_VELOCITY_IMPULSE_SCALE * speed * stepSeconds });
 						encodedStrokes.set(new Uint8Array(strokeValues.arrayBuffer), writtenSegments++ * strokeSize);
 					}
 					const segmentCount = writtenSegments - segmentOffset;

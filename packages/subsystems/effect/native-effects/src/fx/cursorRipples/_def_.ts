@@ -10,6 +10,13 @@ export default defineNativeEffect({
 	dependsOnRenderHistory: true,
 	tags: ['temporal', 'interactive', 'distortion'],
 	thumbnail: { mode: 'none' },
+	staticSettingDefs: {
+		simulationQuality: {
+			dataType: { kind: 'enum', options: ['Low', 'Standard', 'High'] },
+			ui: { label: 'Simulation Quality' },
+			defaultValue: 'Standard',
+		},
+	},
 	paramDefs: {
 		intensity: {
 			dataType: { kind: 'scalar' },
