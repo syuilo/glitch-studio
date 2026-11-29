@@ -8,6 +8,7 @@ import code, { uniforms as shaderUniforms } from './shader.shader.ts?shader';
 const TAU = 2 * Math.PI;
 const FLOW_SPEED = 0.45;
 const CAMERA_DISTANCE = 3.6;
+const antialiasingSampleCounts = { off: 1, standard: 2, high: 4 };
 
 function rotationFactors(turns: number): [number, number] {
 	const radians = (turns % 1) * TAU;
@@ -61,7 +62,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 					iridescence: limitToRange(inputs.iridescence.value, paramDefs.iridescence),
 					exposureMultiplier: 2 ** limitToRange(inputs.exposure.value, paramDefs.exposure),
 					toneMapStudio: Number(inputs.toneMapping.value === 'studio'),
-					sampleCount: inputs.quality.value === 'high' ? 4 : 2,
+					sampleCount: antialiasingSampleCounts[inputs.quality.value],
 				});
 				device.queue.writeBuffer(uniformBuffer, 0, uniformValues.arrayBuffer);
 				pass.setBindGroup(0, uniformGroup);

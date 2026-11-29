@@ -74,8 +74,8 @@ export default defineNativeEffect({
 			defaultValue: 'studio',
 		},
 		quality: {
-			dataType: { kind: 'enum', options: ['standard', 'high'] },
-			ui: { label: 'Quality', control: { labels: { standard: 'Standard', high: 'High' } } },
+			dataType: { kind: 'enum', options: ['off', 'standard', 'high'] },
+			ui: { label: 'Antialiasing', control: { labels: { off: 'Off', standard: '2 Samples', high: '4 Samples' } } },
 			defaultValue: 'standard',
 		},
 	},

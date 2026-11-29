@@ -73,10 +73,30 @@ export async function run() {
 			check(later.some((value, index) => Math.abs(value - studio[index]) > 0.10), 'TIME changes the folds');
 			samePixels(await draw(animated, { time: 0, timeDelta: -1000 / 24 }), studio, 'seeking restores the same folds and highlights');
 
+			// 3倍の解像度の3×3画素の中央は、元の画素中心と同じ座標になる。
+			// Offの出力を比較し、画素内のオフセットや隣接画素による反射の平滑化が混ざる回帰を検出する。
+			const offParams = { quality: literal('off') };
+			const off = await draw(await place(offParams));
+			check(off.some((value, index) => Math.abs(value - studio[index]) > 0.002), 'Off differs from two samples');
+			const { width, height } = defaultResolution;
+			const largerResolution = { width: width * 3, height: height * 3 };
+			const larger = await draw(await place(offParams, largerResolution));
+			for (let row = 0; row < height; row++) {
+				for (let column = 0; column < width; column++) {
+					const pixelIndex = (row * width + column) * 4;
+					const centerRow = row * 3 + 1;
+					const centerColumn = column * 3 + 1;
+					const largerPixelIndex = (centerRow * largerResolution.width + centerColumn) * 4;
+					for (let channel = 0; channel < 3; channel++) {
+						near(off[pixelIndex + channel], larger[largerPixelIndex + channel], 'Off samples the pixel center at either resolution', 0.004);
+					}
+				}
+			}
+
 			// 奇数幅のタイル境界を2×2の微分グループがまたぐ場合も、全画面描画と同じ値を出す。
 			const highParams = { quality: literal('high') };
 			const high = await draw(await place(highParams));
-			check(high.some((value, index) => Math.abs(value - studio[index]) > 0.002), 'High adds samples to Standard');
+			check(high.some((value, index) => Math.abs(value - studio[index]) > 0.002), 'Four samples differ from two');
 			const tiled = await place(highParams, defaultResolution, { mode: 'manual', tileSize: 11 });
 			await tiled.prepare(frameZero);
 			await tiled.renderTiled(frameZero);

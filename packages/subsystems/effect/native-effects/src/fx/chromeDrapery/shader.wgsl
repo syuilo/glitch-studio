@@ -339,22 +339,29 @@ fn fs(@builtin(position) fragmentPosition: vec4f) -> @location(0) vec4f {
 	const offsets = array(vec2f(-0.375, -0.125), vec2f(0.375, 0.125), vec2f(0.125, -0.375), vec2f(-0.125, 0.375));
 	// 描画先全体の画素位置を使う。タイルの境界でも原点・Yの向き・サンプル位置は共通。
 	let pixel = vec2f(fragmentPosition.x, uniforms.resolution.y - fragmentPosition.y);
-	let firstRay = cameraRay(pixel + offsets[0]);
+	let sampleCount = uniforms.sampleCount;
+	let antialiasing = sampleCount > 1u;
+	let firstRay = cameraRay(pixel + select(vec2f(0.0), offsets[0], antialiasing));
 	let firstSurface = traceSurface(firstRay);
-	// 微分には隣接フラグメントの値が要るため、交差の有無で分岐するシェーディングより前に評価する。
-	let normalChange = length(fwidth(firstSurface.normal));
-	let reflectionChange = length(fwidth(firstSurface.reflection));
-	let positionChange = length(fwidth(firstSurface.position));
-	let firstRoughness = clamp(normalChange * 1.65 + reflectionChange * 0.75, 0.0, 0.70);
-	let edgeMetric = positionChange * 3.8 + reflectionChange * 1.45;
-	let sampleRoughness = clamp((edgeMetric - 0.08) * 0.65, 0.0, 0.68);
+	var firstRoughness = 0.0;
+	var sampleRoughness = 0.0;
+	if (antialiasing) {
+		// 微分には隣接フラグメントの値が要るため、全画素共通のサンプル数で分岐し、
+		// 交差の有無に応じてシェーディングする前に評価する。
+		let normalChange = length(fwidth(firstSurface.normal));
+		let reflectionChange = length(fwidth(firstSurface.reflection));
+		let positionChange = length(fwidth(firstSurface.position));
+		firstRoughness = clamp(normalChange * 1.65 + reflectionChange * 0.75, 0.0, 0.70);
+		let edgeMetric = positionChange * 3.8 + reflectionChange * 1.45;
+		sampleRoughness = clamp((edgeMetric - 0.08) * 0.65, 0.0, 0.68);
+	}
 
 	var radiance = shadeSurface(firstRay, firstSurface, firstRoughness);
-	for (var sampleIndex = 1u; sampleIndex < uniforms.sampleCount; sampleIndex++) {
+	for (var sampleIndex = 1u; sampleIndex < sampleCount; sampleIndex++) {
 		let ray = cameraRay(pixel + offsets[sampleIndex]);
 		radiance += shadeSurface(ray, traceSurface(ray), sampleRoughness);
 	}
-	let exposed = radiance * (uniforms.exposureMultiplier / f32(uniforms.sampleCount));
+	let exposed = radiance * (uniforms.exposureMultiplier / f32(sampleCount));
 	if (uniforms.toneMapStudio != 0u) {
 		return vec4f(studioToneMap(exposed), 1.0);
 	}
