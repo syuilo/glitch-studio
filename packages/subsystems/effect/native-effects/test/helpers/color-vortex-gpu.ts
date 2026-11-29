@@ -327,6 +327,50 @@ export async function run() {
 		check(Math.abs(alphaAt(combinedInjection, 16, 7) - (localAlpha + (0.75 - localAlpha) * globalBlend)) < 0.003,
 			'pointer and global injection blend independently toward the same input');
 
+		const maskValues = new Float16Array([-0.5, 0, 0.5, 1, 1.5]);
+		const maskSize = { width: maskValues.length, height: 1 };
+		const maskTexture = device.createTexture({ size: maskSize, format: 'r16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+		dispose.push(() => maskTexture.destroy());
+		device.queue.writeTexture({ texture: maskTexture }, maskValues, { bytesPerRow: maskValues.byteLength }, maskSize);
+		const injectionMask = textureShaderInput(maskTexture, { fitMode: 'stretch', wrapMode: 'clamp', filterMode: 'nearest' });
+		const maskedParams = { input: transparentVideoFrame, injectionMask, stirring: 0, gloss: 0, injectionRate: 0, pointerInjectionStrength: 0 };
+		const masked = await place(maskedParams, pointerSettings, '128×64');
+		await masked.render(0, 0);
+		maskedParams.input = redVideoFrame;
+		const maskedRed = await masked.render(stepSeconds, stepMilliseconds);
+		// 入力の透明度を使って、各領域での混合率と範囲外のマスク値の扱いを調べる。
+		for (const [x, expectedAlpha] of [[2, 0], [8, 0], [16, 0.375], [23, 0.75], [29, 0.75]]) {
+			check(Math.abs(alphaAt(maskedRed, x, 7) - expectedAlpha) < 0.002, 'mixes the input using the clamped mask at x=' + x);
+		}
+		const fullMaskPixel = (7 * resolution.width + 23) * 4;
+		check(maskedRed[fullMaskPixel] > 0.25, 'injects the current red input at full mask');
+		maskedParams.input = initialVideoFrame;
+		const maskedBlue = await masked.render(2 * stepSeconds, stepMilliseconds);
+		check(maskedBlue[fullMaskPixel] === 0 && maskedBlue[fullMaskPixel + 2] > 0.25, 'fully replaces the old color at full mask');
+		maskedParams.input = transparentVideoFrame;
+		check(alphaAt(await masked.render(3 * stepSeconds, stepMilliseconds), 23, 7) === 0, 'fully replaces the old alpha at full mask');
+
+		masked.reset();
+		await masked.render(0, 0);
+		maskedParams.input = redVideoFrame;
+		maskedParams.injectionRate = globalRate;
+		maskedParams.pointerInjectionStrength = 0.75;
+		const allInjection = await masked.render(stepSeconds, stepMilliseconds, [rightStroke]);
+		check(Math.abs(alphaAt(allInjection, 8, 5) - 0.75 * globalBlend) < 0.003, 'zero mask leaves global injection active');
+		const alphaBeforeMask = alphaAt(combinedInjection, 16, 7);
+		check(Math.abs(alphaAt(allInjection, 16, 7) - (alphaBeforeMask + (0.75 - alphaBeforeMask) * 0.5)) < 0.003,
+			'mask blends over the remaining history after global and pointer injection');
+
+		const uniformMaskParams = { input: [0, 0, 0, 0], injectionMask: 0, speed: 0, stirring: 0, gloss: 0 };
+		const uniformMask = await place(uniformMaskParams, pointerSettings, '128×64');
+		await uniformMask.render(0, 0);
+		uniformMaskParams.input = [0, 1, 0, 0.5];
+		uniformMaskParams.injectionMask = 1;
+		check((await uniformMask.render(stepSeconds, stepMilliseconds)).every(channel => channel === 0), 'mask injection pauses at zero speed');
+		uniformMaskParams.speed = 1;
+		const appliedUniformMask = await uniformMask.render(2 * stepSeconds, stepMilliseconds);
+		check(appliedUniformMask[1] > 0.2 && appliedUniformMask[3] === 0.5, 'a constant mask value applies to the whole input');
+
 		const boundaryParams = { input: pointerParams.input, stirring: 0, gloss: 0, pointerStrength: 1 };
 		const repeatFlow = await place(boundaryParams, pointerSettings, '128×64');
 		const closedFlow = await place(boundaryParams, { ...pointerSettings, boundaryMode: 'Closed' }, '128×64');

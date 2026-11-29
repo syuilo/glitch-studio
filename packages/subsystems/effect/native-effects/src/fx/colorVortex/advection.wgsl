@@ -8,6 +8,7 @@ struct AdvectionStep {
 	pointerInjectionStrength: f32,
 	pointerSegmentOffset: u32,
 	pointerSegmentCount: u32,
+	useInjectionMask: u32,
 };
 
 struct PointerSegment {
@@ -110,6 +111,20 @@ fn pointerEffects(position: vec2f) -> PointerEffects {
 
 @fragment
 fn advect(@location(0) position: vec2f) -> @location(0) vec4f {
+	var inputColor = vec4f(0);
+	var maskWeight = 0.0;
+	if (step.injectionWeight > 0.0 || step.useInjectionMask != 0u || (step.pointerSegmentCount > 0u && step.pointerInjectionStrength > 0.0)) {
+		// 入力の暗黙LODを維持するため、画素ごとの混合率で分岐する前にサンプリングする。
+		inputColor = read_input(position);
+		if (step.useInjectionMask != 0u) {
+			maskWeight = clamp(read_injectionMask(position), 0.0, 1.0);
+		}
+	}
+	if (maskWeight >= 1.0) {
+		// 完全に置き換わる場所では、前ステップの色や駆動を計算する必要がない。
+		return toSimulationColor(inputColor);
+	}
+
 	let spatialExtent = vec2f(SPATIAL_WIDTH, SPATIAL_HEIGHT);
 	let uv = position * vec2f(0.5, -0.5) + vec2f(0.5);
 	let uvPerSpatialUnit = vec2f(1.0, -1.0) / spatialExtent;
@@ -135,13 +150,11 @@ fn advect(@location(0) position: vec2f) -> @location(0) vec4f {
 	let drivePosition = position * spatialExtent;
 	let drive = 0.01 * step.stirring * drivePosition / (0.3 + 10.0 * dot(drivePosition, drivePosition));
 	let advected = vec4f(color.rg + color.a * drive * STEP_DURATION_SCALE, color.b, color.a);
-	if (step.injectionWeight > 0.0 || (step.pointerSegmentCount > 0u && step.pointerInjectionStrength > 0.0)) {
-		// 入力の暗黙LODを維持するため、画素ごとの混合率で分岐する前にサンプリングする。
-		let inputColor = read_input(position);
-		if (injectionWeight > 0.0) {
-			// 現在の位置で色とalphaを混ぜ、次のステップの流れにも反映する。
-			return mix(advected, toSimulationColor(inputColor), injectionWeight);
-		}
+	// 全体注入とポインター注入で残った色を、マスクの割合でさらに置き換える。
+	injectionWeight += (1.0 - injectionWeight) * maskWeight;
+	if (injectionWeight > 0.0) {
+		// 現在の位置で色とalphaを混ぜ、次のステップの流れにも反映する。
+		return mix(advected, toSimulationColor(inputColor), injectionWeight);
 	}
 	return advected;
 }

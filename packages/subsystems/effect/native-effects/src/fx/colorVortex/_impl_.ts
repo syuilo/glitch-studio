@@ -62,7 +62,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 			{ binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
 		] });
 		const inputBindings = createNativeEffectInputBindings({
-			device, resolution: simulationResolution, schema: { input: 'color' }, inputs, group: 0,
+			device, resolution: simulationResolution, schema: { input: 'color', injectionMask: 'scalar' }, inputs, group: 0,
 		});
 		const ownedResources: (GPUTexture | GPUBuffer)[] = [];
 
@@ -178,6 +178,11 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 				};
 			}
 
+			function hasActiveInjectionMask(): boolean {
+				const mask = inputs.injectionMask;
+				return mask.kind === 'texture' || mask.value[0] > 0;
+			}
+
 			return {
 				prepare(frame) { preparedFrame = frame; },
 				getRenderWorkloadHint() {
@@ -188,9 +193,10 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 						&& (inputs.pointerStrength.value > 0 || inputs.pointerInjectionStrength.value > 0)
 						&& (pendingPointerSegments.length > 0 || (preparedFrame.pointerStrokeSegments?.length ?? 0) > 0)) return null;
 					// 初期化やステップ数で同じ番号のパスに使うpipelineが変わる。
-					// 注入が有効なステップは入力のサンプリングと色変換も行うため、計測の条件に含める。
-					const injectInput = stepCount > 0 && inputs.injectionRate.value > 0;
-					return { key: initialize ? 'initialize' : 'steps:' + stepCount + ':injection:' + injectInput, workPerPixel: 1 };
+					// 注入とマスクでサンプリングや移流の負荷が変わるため、計測の条件に含める。
+					const globalInjection = stepCount > 0 && inputs.injectionRate.value > 0;
+					const maskInjection = stepCount > 0 && hasActiveInjectionMask();
+					return { key: initialize ? 'initialize' : 'steps:' + stepCount + ':injection:' + globalInjection + ':mask:' + maskInjection, workPerPixel: 1 };
 				},
 				render(frame) {
 					const { commandEncoder, time } = frame;
@@ -225,6 +231,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 						const stirring = Math.max(0, inputs.stirring.value);
 						// 保持率を時間に対する指数関数にし、ステップ数が違っても同じシミュレーション時間で同量を混ぜる。
 						const injectionWeight = -Math.expm1(-Math.max(0, inputs.injectionRate.value) / stepsPerSecond);
+						const useInjectionMask = Number(hasActiveInjectionMask());
 						// この描画に届いた入力を一度束縛し、複数の固定ステップで共用する。
 						const inputGroup = inputBindings.getBindGroup();
 						// 描画フレームを分割しても回転角の列が一致するよう、固定ステップの通し番号から角度を決める。
@@ -235,7 +242,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 							const pointerStep = encodePointerSegments(consumedPointerSegments, stepTime, pointerRadius);
 							consumedPointerSegments += pointerStep.pointerSegmentCount;
 							advectionValues.set({
-								orientation: [Math.cos(angle), Math.sin(angle)], stirring, injectionWeight,
+								orientation: [Math.cos(angle), Math.sin(angle)], stirring, injectionWeight, useInjectionMask,
 								pointerRadius, pointerStrength, pointerInjectionStrength, ...pointerStep,
 							});
 							encodedSteps.set(advectionBytes, index * stepStride);
