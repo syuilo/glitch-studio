@@ -8,7 +8,7 @@ export default defineNativeEffect({
 	},
 	kind: 'modify',
 	dependsOnRenderHistory: true,
-	tags: ['liquid', 'simulation', 'temporal'],
+	tags: ['liquid', 'simulation', 'temporal', 'interactive'],
 	thumbnail: { mode: 'none' },
 	staticSettingDefs: {
 		simulationQuality: {
@@ -43,6 +43,16 @@ export default defineNativeEffect({
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Stirring', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },
 			defaultValue: 1,
+		},
+		pointerStrength: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Pointer Strength', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },
+			defaultValue: 0,
+		},
+		pointerRadius: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Pointer Radius', control: { controlType: 'range', min: 0.001, max: 0.5, step: 0.001 } },
+			defaultValue: 0.05,
 		},
 		gloss: {
 			dataType: { kind: 'scalar' },

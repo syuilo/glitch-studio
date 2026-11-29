@@ -2,7 +2,7 @@ import { textureShaderInput } from '@gs/shared/gpu/shader-input.ts';
 import vertexCode from '@gs/shared/gpu/vertex.wgsl?raw';
 import type { StaticSettingValues } from '@gs/shared/static-setting.ts';
 import { createEffectInstance } from '@gs/subsystems_effect_renderer/create-effect-instance.ts';
-import type { EffectGpuContext } from '@gs/subsystems_effect_renderer/effect-instance.ts';
+import type { EffectFrameContext, EffectGpuContext } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import definition from '../../src/fx/colorVortex/_def_.ts';
 import implementation from '../../src/fx/colorVortex/_impl_.ts';
 import { createTestInputs, nativeEffectProbe } from './native-effect-probe.ts';
@@ -46,8 +46,8 @@ async function createColorVortex(gpu: EffectGpuContext, params: Record<string, u
 	return {
 		reset: effect.resetRenderHistory,
 		dispose() { effect.dispose(); readback.destroy(); },
-		async render(time: number, timeDelta: number) {
-			const frame = { time, timeDelta };
+		async render(time: number, timeDelta: number, pointerStrokeSegments?: EffectFrameContext['pointerStrokeSegments']) {
+			const frame = { time, timeDelta, pointerStrokeSegments };
 			const copyOutput = (encoder: GPUCommandEncoder) => {
 				encoder.copyTextureToBuffer({ texture: effect.outputs.get('output')!.texture }, { buffer: readback, bytesPerRow }, resolution);
 			};
@@ -106,9 +106,14 @@ export async function run() {
 		return maxDifference(advanced, initial, onlyAlpha);
 	}
 
-	function makeInput(neutralRedGreen: boolean) {
-		const texture = device.createTexture({ size: resolution, format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+	function makeTextureInput(data: Float16Array<ArrayBuffer>, size = resolution) {
+		const texture = device.createTexture({ size, format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
 		dispose.push(() => texture.destroy());
+		device.queue.writeTexture({ texture }, data, { bytesPerRow: size.width * 8 }, size);
+		return textureShaderInput(texture, { fitMode: 'stretch', wrapMode: 'clamp', filterMode: 'linear' });
+	}
+
+	function makeInput(neutralRedGreen: boolean) {
 		const data = new Float16Array(resolution.width * resolution.height * 4);
 		for (let y = 0; y < resolution.height; y++) {
 			for (let x = 0; x < resolution.width; x++) {
@@ -120,16 +125,22 @@ export async function run() {
 				data.set([red * alpha, green * alpha, (0.08 + 0.5 * u) * alpha, alpha], (y * resolution.width + x) * 4);
 			}
 		}
-		device.queue.writeTexture({ texture }, data, { bytesPerRow: resolution.width * 8 }, resolution);
-		return textureShaderInput(texture, { fitMode: 'stretch', wrapMode: 'clamp', filterMode: 'linear' });
+		return makeTextureInput(data);
 	}
 
 	function makeSolidFrame(premultipliedColor: readonly [number, number, number, number]) {
-		const frameSize = { width: 1, height: 1 };
-		const texture = device.createTexture({ size: frameSize, format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-		dispose.push(() => texture.destroy());
-		device.queue.writeTexture({ texture }, new Float16Array(premultipliedColor), { bytesPerRow: 8 }, frameSize);
-		return textureShaderInput(texture, { fitMode: 'stretch', wrapMode: 'clamp', filterMode: 'linear' });
+		return makeTextureInput(new Float16Array(premultipliedColor), { width: 1, height: 1 });
+	}
+
+	function makePointerInput() {
+		const data = new Float16Array(resolution.width * resolution.height * 4);
+		for (let y = 0; y < resolution.height; y++) {
+			for (let x = 0; x < resolution.width; x++) {
+				const alpha = 0.25 + 0.5 * x / (resolution.width - 1);
+				data.set([0.21404114 * alpha, 0.21404114 * alpha, 0.65 * alpha, alpha], (y * resolution.width + x) * 4);
+			}
+		}
+		return makeTextureInput(data);
 	}
 
 	try {
@@ -240,6 +251,49 @@ export async function run() {
 			check(Math.abs(injected[3] - 0.5625) < 0.003 && injected[0] > 0.1 && injected[2] < faded[2] * 0.5,
 				'advancing captures new video color and alpha at ' + label);
 		}
+
+		const pointerParams = { input: makePointerInput(), speed: 2, stirring: 0, gloss: 0, pointerStrength: 1 };
+		const pointerSettings = { simulationQuality: 'Very Low' } as const;
+		const pointerSplit = await place(pointerParams, pointerSettings, '128×64');
+		const pointerBatched = await place({ ...pointerParams }, pointerSettings, '128×64');
+		const pointerStepSeconds = stepSeconds / 2;
+		const pointerStepMilliseconds = stepMilliseconds / 2;
+		const rightStroke = { start: [-0.25, 0], end: [0.25, 0], startTime: 0, endTime: pointerStepSeconds / 2 } as const;
+		const leftStroke = {
+			start: [0.25, -0.125], end: [-0.25, -0.125],
+			startTime: pointerStepSeconds, endTime: 1.5 * pointerStepSeconds,
+		} as const;
+		const alphaAt = (pixels: Float16Array, x: number, y: number) => pixels[(y * resolution.width + x) * 4 + 3];
+		const pointerInitial = await pointerSplit.render(0, 0);
+		await pointerBatched.render(0, 0);
+
+		const pointerHalfway = await pointerSplit.render(pointerStepSeconds / 2, pointerStepMilliseconds / 2, [rightStroke]);
+		check(maxDifference(pointerHalfway, pointerInitial) === 0, 'pointer movement waits for a fixed step');
+		const pointerRight = await pointerSplit.render(pointerStepSeconds, pointerStepMilliseconds / 2);
+		// R・Gが中立の画像で、右へ引いた帯の複数地点と半径の外のalphaを比較する。
+		for (const x of [10, 16, 21]) {
+			check(alphaAt(pointerInitial, x, 7) - alphaAt(pointerRight, x, 7) > 0.018, 'pulls paint right along the stroke at x=' + x);
+		}
+		check(Math.abs(alphaAt(pointerRight, 16, 13) - alphaAt(pointerInitial, 16, 13)) < 0.002, 'leaves alpha beyond the brush radius');
+		const pointerLeft = await pointerSplit.render(2 * pointerStepSeconds, pointerStepMilliseconds, [leftStroke]);
+		check(alphaAt(pointerLeft, 16, 11) - alphaAt(pointerRight, 16, 11) > 0.018, 'pulls paint left along the next stroke');
+		const groupedPointer = await pointerBatched.render(2 * pointerStepSeconds, 2 * pointerStepMilliseconds, [rightStroke, leftStroke]);
+		check(maxDifference(groupedPointer, pointerLeft) === 0, 'timestamped strokes are consumed once in the same fixed steps at double speed');
+
+		const pausedStroke = { ...rightStroke, startTime: 2 * pointerStepSeconds, endTime: 2.5 * pointerStepSeconds };
+		pointerParams.speed = 0;
+		const stoppedPointer = await pointerSplit.render(3 * pointerStepSeconds, pointerStepMilliseconds, [pausedStroke]);
+		check(maxDifference(stoppedPointer, pointerLeft) === 0, 'zero speed retains the pointer history');
+		pointerParams.speed = 2;
+		const resumedPointer = await pointerSplit.render(4 * pointerStepSeconds, pointerStepMilliseconds, [pausedStroke]);
+		const withoutPausedStroke = await pointerBatched.render(3 * pointerStepSeconds, pointerStepMilliseconds);
+		check(maxDifference(resumedPointer, withoutPausedStroke) === 0, 'does not replay pointer movement from the pause');
+
+		pointerParams.pointerStrength = 0;
+		const disabledStroke = { ...rightStroke, startTime: 4 * pointerStepSeconds, endTime: 5 * pointerStepSeconds };
+		const disabledPointer = await pointerSplit.render(5 * pointerStepSeconds, pointerStepMilliseconds, [disabledStroke]);
+		check(maxDifference(disabledPointer, await pointerBatched.render(4 * pointerStepSeconds, pointerStepMilliseconds)) === 0,
+			'zero pointer strength disables transport by the pointer');
 
 		const error = await device.popErrorScope();
 		if (error != null) throw new Error(error.message);

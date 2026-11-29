@@ -7,6 +7,7 @@ import { runEffectGpuTest } from './run-effect-gpu-test.mjs';
 // 透明度とHDRを画像として扱えることも確認する。
 // レートごとの更新間隔、移流量と駆動量の換算、高レート・高倍率での追いつきを確認する。
 // 注入時に描画ごとの入力が反映され、各レートで同じシミュレーション時間に同じ割合だけ色と透明度が混ざることを確認する。
+// ポインターの軌跡が半径内の色を移動方向に運び、固定ステップの分割や一時停止で重複して適用される回帰を防ぐ。
 test('advects Color Vortex history using image colors and a fixed simulation step', { skip: process.env.CHROME_PATH == null, timeout: 60000 }, async () => {
 	await runEffectGpuTest(new URL('./helpers/color-vortex-gpu.ts', import.meta.url), 'run');
 });

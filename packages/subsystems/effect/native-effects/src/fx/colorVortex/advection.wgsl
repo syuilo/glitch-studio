@@ -2,11 +2,22 @@ struct AdvectionStep {
 	orientation: vec2f,
 	stirring: f32,
 	injectionWeight: f32,
+	pointerBounds: vec4f,
+	pointerRadius: f32,
+	pointerStrength: f32,
+	pointerSegmentOffset: u32,
+	pointerSegmentCount: u32,
+};
+
+struct PointerSegment {
+	start: vec2f,
+	end: vec2f,
 };
 
 @group(1) @binding(0) var previousState: texture_2d<f32>;
 @group(1) @binding(1) var stateSampler: sampler;
 @group(1) @binding(2) var<uniform> step: AdvectionStep;
+@group(1) @binding(3) var<storage, read> pointerSegments: array<PointerSegment>;
 
 override SPATIAL_WIDTH: f32;
 override SPATIAL_HEIGHT: f32;
@@ -63,13 +74,41 @@ fn traceOffset(uv: vec2f, uvPerSpatialUnit: vec2f) -> vec2f {
 	return -2.0 * REFERENCE_CELL_SIZE / f32(DIRECTION_COUNT) * offset;
 }
 
+fn pointerDisplacement(position: vec2f) -> vec2f {
+	if (any(position < step.pointerBounds.xy) || any(position > step.pointerBounds.zw)) {
+		return vec2f(0);
+	}
+	let radiusSquared = step.pointerRadius * step.pointerRadius;
+	var displacement = vec2f(0);
+	for (var index = 0u; index < step.pointerSegmentCount; index++) {
+		let segment = pointerSegments[step.pointerSegmentOffset + index];
+		let motion = segment.end - segment.start;
+		let fromStart = position - segment.start;
+		let closestRatio = clamp(dot(fromStart, motion) / max(dot(motion, motion), 1e-12), 0.0, 1.0);
+		let fromSegment = fromStart - motion * closestRatio;
+		let influence = 1.0 - smoothstep(0.0, radiusSquared, dot(fromSegment, fromSegment));
+		displacement += motion * influence;
+	}
+	// 速い移動でも線分全体を使いつつ、一度の引き寄せでブラシの半径を超えないようにする。
+	displacement *= step.pointerStrength;
+	let distanceSquared = dot(displacement, displacement);
+	if (distanceSquared > radiusSquared) {
+		return displacement * (step.pointerRadius / sqrt(distanceSquared));
+	}
+	return displacement;
+}
+
 @fragment
 fn advect(@location(0) position: vec2f) -> @location(0) vec4f {
 	let spatialExtent = vec2f(SPATIAL_WIDTH, SPATIAL_HEIGHT);
 	let uv = position * vec2f(0.5, -0.5) + vec2f(0.5);
 	let uvPerSpatialUnit = vec2f(1.0, -1.0) / spatialExtent;
 	// 60 Hzを基準に移流量と駆動量をステップの長さで換算し、1秒あたりの強さを揃える。
-	let sourceUv = uv + traceOffset(uv, uvPerSpatialUnit) * uvPerSpatialUnit * STEP_DURATION_SCALE;
+	var sourceUv = uv + traceOffset(uv, uvPerSpatialUnit) * uvPerSpatialUnit * STEP_DURATION_SCALE;
+	if (step.pointerSegmentCount > 0u) {
+		// 移動方向へ色を運ぶには、移動先から逆方向にさかのぼって色を読む。
+		sourceUv -= pointerDisplacement(position * spatialExtent * 0.5) * uvPerSpatialUnit;
+	}
 	let color = textureSampleLevel(previousState, stateSampler, sourceUv, 0);
 	// 中心付近に色の流れを持続させる弱い駆動を足す。等方座標を使い、縦横比で駆動の形が伸びないようにする。
 	let drivePosition = position * spatialExtent;
