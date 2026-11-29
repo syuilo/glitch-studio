@@ -5,6 +5,7 @@ struct AdvectionStep {
 	pointerBounds: vec4f,
 	pointerRadius: f32,
 	pointerStrength: f32,
+	pointerInjectionStrength: f32,
 	pointerSegmentOffset: u32,
 	pointerSegmentCount: u32,
 };
@@ -12,6 +13,11 @@ struct AdvectionStep {
 struct PointerSegment {
 	start: vec2f,
 	end: vec2f,
+};
+
+struct PointerEffects {
+	displacement: vec2f,
+	injectionWeight: f32,
 };
 
 @group(1) @binding(0) var previousState: texture_2d<f32>;
@@ -74,12 +80,13 @@ fn traceOffset(uv: vec2f, uvPerSpatialUnit: vec2f) -> vec2f {
 	return -2.0 * REFERENCE_CELL_SIZE / f32(DIRECTION_COUNT) * offset;
 }
 
-fn pointerDisplacement(position: vec2f) -> vec2f {
+fn pointerEffects(position: vec2f) -> PointerEffects {
 	if (any(position < step.pointerBounds.xy) || any(position > step.pointerBounds.zw)) {
-		return vec2f(0);
+		return PointerEffects(vec2f(0), 0.0);
 	}
 	let radiusSquared = step.pointerRadius * step.pointerRadius;
 	var displacement = vec2f(0);
+	var strongestInfluence = 0.0;
 	for (var index = 0u; index < step.pointerSegmentCount; index++) {
 		let segment = pointerSegments[step.pointerSegmentOffset + index];
 		let motion = segment.end - segment.start;
@@ -88,14 +95,16 @@ fn pointerDisplacement(position: vec2f) -> vec2f {
 		let fromSegment = fromStart - motion * closestRatio;
 		let influence = 1.0 - smoothstep(0.0, radiusSquared, dot(fromSegment, fromSegment));
 		displacement += motion * influence;
+		// 同じステップの重なりでは最大値を使い、線分の本数だけで濃くなるのを防ぐ。
+		strongestInfluence = max(strongestInfluence, influence);
 	}
 	// 速い移動でも線分全体を使いつつ、一度の引き寄せでブラシの半径を超えないようにする。
 	displacement *= step.pointerStrength;
 	let distanceSquared = dot(displacement, displacement);
 	if (distanceSquared > radiusSquared) {
-		return displacement * (step.pointerRadius / sqrt(distanceSquared));
+		displacement *= step.pointerRadius / sqrt(distanceSquared);
 	}
-	return displacement;
+	return PointerEffects(displacement, strongestInfluence * step.pointerInjectionStrength);
 }
 
 @fragment
@@ -105,18 +114,26 @@ fn advect(@location(0) position: vec2f) -> @location(0) vec4f {
 	let uvPerSpatialUnit = vec2f(1.0, -1.0) / spatialExtent;
 	// 60 Hzを基準に移流量と駆動量をステップの長さで換算し、1秒あたりの強さを揃える。
 	var sourceUv = uv + traceOffset(uv, uvPerSpatialUnit) * uvPerSpatialUnit * STEP_DURATION_SCALE;
+	var injectionWeight = step.injectionWeight;
 	if (step.pointerSegmentCount > 0u) {
+		let pointer = pointerEffects(position * spatialExtent * 0.5);
 		// 移動方向へ色を運ぶには、移動先から逆方向にさかのぼって色を読む。
-		sourceUv -= pointerDisplacement(position * spatialExtent * 0.5) * uvPerSpatialUnit;
+		sourceUv -= pointer.displacement * uvPerSpatialUnit;
+		// 全体注入で残った色に対し、軌跡の範囲でさらに同じ入力を混ぜる。
+		injectionWeight += (1.0 - injectionWeight) * pointer.injectionWeight;
 	}
 	let color = textureSampleLevel(previousState, stateSampler, sourceUv, 0);
 	// 中心付近に色の流れを持続させる弱い駆動を足す。等方座標を使い、縦横比で駆動の形が伸びないようにする。
 	let drivePosition = position * spatialExtent;
 	let drive = 0.01 * step.stirring * drivePosition / (0.3 + 10.0 * dot(drivePosition, drivePosition));
 	let advected = vec4f(color.rg + color.a * drive * STEP_DURATION_SCALE, color.b, color.a);
-	if (step.injectionWeight > 0.0) {
-		// 現在の位置で色とalphaを混ぜる。混ぜた色を次のステップの流れの計算にも使う。
-		return mix(advected, readSimulationInput(position), step.injectionWeight);
+	if (step.injectionWeight > 0.0 || (step.pointerSegmentCount > 0u && step.pointerInjectionStrength > 0.0)) {
+		// 入力の暗黙LODを維持するため、画素ごとの混合率で分岐する前にサンプリングする。
+		let inputColor = read_input(position);
+		if (injectionWeight > 0.0) {
+			// 現在の位置で色とalphaを混ぜ、次のステップの流れにも反映する。
+			return mix(advected, toSimulationColor(inputColor), injectionWeight);
+		}
 	}
 	return advected;
 }

@@ -178,7 +178,8 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 					if (preparedFrame == null) return null;
 					const { initialize, stepCount } = planFrame(preparedFrame);
 					// 線分の本数や影響範囲が描画ごとに変わるため、軌跡を使う場合は新しく計測する。
-					if (stepCount > 0 && inputs.pointerStrength.value > 0 && inputs.pointerRadius.value > 0
+					if (stepCount > 0 && inputs.pointerRadius.value > 0
+						&& (inputs.pointerStrength.value > 0 || inputs.pointerInjectionStrength.value > 0)
 						&& (pendingPointerSegments.length > 0 || (preparedFrame.pointerStrokeSegments?.length ?? 0) > 0)) return null;
 					// 初期化やステップ数で同じ番号のパスに使うpipelineが変わる。
 					// 注入が有効なステップは入力のサンプリングと色変換も行うため、計測の条件に含める。
@@ -190,8 +191,9 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 					const { initialize, stepCount, remainingSteps, elapsedSteps, stepsPerContentSecond } = planFrame(frame);
 					fractionalSteps = remainingSteps;
 					const pointerRadius = inputs.pointerRadius.value;
-					const pointerStrength = inputs.pointerStrength.value;
-					const pointerEnabled = stepsPerContentSecond > 0 && pointerRadius > 0 && pointerStrength > 0;
+					const pointerStrength = Math.max(0, inputs.pointerStrength.value);
+					const pointerInjectionStrength = Math.min(1, Math.max(0, inputs.pointerInjectionStrength.value));
+					const pointerEnabled = stepsPerContentSecond > 0 && pointerRadius > 0 && (pointerStrength > 0 || pointerInjectionStrength > 0);
 					if (initialize || !pointerEnabled) {
 						pendingPointerSegments.length = 0;
 						pointerStartTime = time;
@@ -226,7 +228,10 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 							const stepTime = time - (remainingSteps + stepCount - 1 - index) / stepsPerContentSecond;
 							const pointerStep = encodePointerSegments(consumedPointerSegments, stepTime, pointerRadius);
 							consumedPointerSegments += pointerStep.pointerSegmentCount;
-							advectionValues.set({ orientation: [Math.cos(angle), Math.sin(angle)], stirring, injectionWeight, pointerRadius, pointerStrength, ...pointerStep });
+							advectionValues.set({
+								orientation: [Math.cos(angle), Math.sin(angle)], stirring, injectionWeight,
+								pointerRadius, pointerStrength, pointerInjectionStrength, ...pointerStep,
+							});
 							encodedSteps.set(advectionBytes, index * stepStride);
 						}
 						if (consumedPointerSegments > 0) {

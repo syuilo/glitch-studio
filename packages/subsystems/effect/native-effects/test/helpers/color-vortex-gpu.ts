@@ -295,6 +295,38 @@ export async function run() {
 		check(maxDifference(disabledPointer, await pointerBatched.render(4 * pointerStepSeconds, pointerStepMilliseconds)) === 0,
 			'zero pointer strength disables transport by the pointer');
 
+		const injectionStroke = { ...rightStroke, startTime: stepSeconds, endTime: 1.5 * stepSeconds };
+		async function injectAlongStroke(pointerRadius: number, injectionRate: number) {
+			const params = { input: transparentVideoFrame, stirring: 0, gloss: 0, injectionRate: 0, pointerStrength: 0, pointerInjectionStrength: 0.75, pointerRadius };
+			const effect = await place(params, pointerSettings, '128×64');
+			await effect.render(0, 0);
+			params.input = redVideoFrame;
+			check((await effect.render(stepSeconds, stepMilliseconds)).every(channel => channel === 0), 'pointer injection waits for movement');
+			params.injectionRate = injectionRate;
+			return effect.render(2 * stepSeconds, stepMilliseconds, [injectionStroke]);
+		}
+
+		const localInjection = await injectAlongStroke(0.05, 0);
+		// 中央だけでなく線分の両側でも現在の半透明の赤を採り、引き寄せと全体注入が0でも注入できることを確かめる。
+		for (const x of [10, 16, 21]) {
+			check(alphaAt(localInjection, x, 7) > 0.45 && localInjection[(7 * resolution.width + x) * 4] > 0.25,
+				'injects current color and alpha along the stroke at x=' + x);
+		}
+		const peripheralAlpha = alphaAt(localInjection, 16, 6);
+		check(peripheralAlpha > 0.005 && peripheralAlpha < 0.15, 'pointer injection fades near the edge of the radius');
+		check(alphaAt(localInjection, 16, 5) === 0, 'pointer injection leaves the history outside the radius');
+		const narrowerInjection = await injectAlongStroke(0.025, 0);
+		check(alphaAt(narrowerInjection, 16, 7) > 0.1 && alphaAt(narrowerInjection, 16, 6) === 0,
+			'pointer injection uses the configured pointer radius');
+
+		const globalRate = 6;
+		const combinedInjection = await injectAlongStroke(0.05, globalRate);
+		const globalBlend = -Math.expm1(-globalRate / 60);
+		const localAlpha = alphaAt(localInjection, 16, 7);
+		check(Math.abs(alphaAt(combinedInjection, 16, 5) - 0.75 * globalBlend) < 0.003, 'global injection still reaches beyond the pointer radius');
+		check(Math.abs(alphaAt(combinedInjection, 16, 7) - (localAlpha + (0.75 - localAlpha) * globalBlend)) < 0.003,
+			'pointer and global injection blend independently toward the same input');
+
 		const error = await device.popErrorScope();
 		if (error != null) throw new Error(error.message);
 	} finally {

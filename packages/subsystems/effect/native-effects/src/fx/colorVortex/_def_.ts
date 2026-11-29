@@ -49,6 +49,11 @@ export default defineNativeEffect({
 			ui: { label: 'Pointer Strength', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },
 			defaultValue: 0,
 		},
+		pointerInjectionStrength: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Pointer Injection Strength', control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
+			defaultValue: 0,
+		},
 		pointerRadius: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Pointer Radius', control: { controlType: 'range', min: 0.001, max: 0.5, step: 0.001 } },
