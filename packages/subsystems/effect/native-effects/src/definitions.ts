@@ -152,6 +152,7 @@ import shatterTransition from './fx/shatterTransition/_def_.ts';
 import sineWaveWarp from './fx/sineWaveWarp/_def_.ts';
 import slideTransition from './fx/slideTransition/_def_.ts';
 import slidingBlocks from './fx/slidingBlocks/_def_.ts';
+import softBlobs from './fx/softBlobs/_def_.ts';
 import softClamp from './fx/softClamp/_def_.ts';
 import splitLayout from './fx/splitLayout/_def_.ts';
 import splitTransition from './fx/splitTransition/_def_.ts';
@@ -342,6 +343,7 @@ export const nativeEffectDefinitions = {
 	sineWaveWarp,
 	slideTransition,
 	slidingBlocks,
+	softBlobs,
 	softClamp,
 	splitLayout,
 	splitTransition,
