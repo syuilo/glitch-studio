@@ -29,6 +29,11 @@ export default defineNativeEffect({
 			canNode: true,
 			defaultValue: [0, 0, 0, 0],
 		},
+		injectionRate: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Injection Rate', control: { controlType: 'range', min: 0, max: 10, step: 0.01 } },
+			defaultValue: 0,
+		},
 		speed: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Speed', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },

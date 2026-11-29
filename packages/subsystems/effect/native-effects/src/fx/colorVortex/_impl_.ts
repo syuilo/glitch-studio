@@ -67,21 +67,18 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		try {
 			const vertex = { module: defaultVertexShaderModule };
 			const targets = [{ format: output.format }];
+			const simulationModule = device.createShaderModule({ code: [inputBindings.code, colorSpace, initializeCode, advectionCode].join('\n') });
 			const [initializePipeline, advectionPipeline, lightingPipeline] = await Promise.all([
 				device.createRenderPipelineAsync({
 					layout: device.createPipelineLayout({ bindGroupLayouts: [inputBindings.layout] }),
 					vertex,
-					fragment: {
-						module: device.createShaderModule({ code: [inputBindings.code, colorSpace, initializeCode].join('\n') }),
-						entryPoint: 'initialize',
-						targets,
-					},
+					fragment: { module: simulationModule, entryPoint: 'initialize', targets },
 				}),
 				device.createRenderPipelineAsync({
-					layout: device.createPipelineLayout({ bindGroupLayouts: [advectionLayout] }),
+					layout: device.createPipelineLayout({ bindGroupLayouts: [inputBindings.layout, advectionLayout] }),
 					vertex,
 					fragment: {
-						module: device.createShaderModule({ code: advectionCode }),
+						module: simulationModule,
 						entryPoint: 'advect',
 						targets,
 						constants: { ...constants, STEP_DURATION_SCALE: REFERENCE_STEPS_PER_SECOND / stepsPerSecond },
@@ -144,8 +141,9 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 					if (preparedTiming == null) return null;
 					const { initialize, stepCount } = planFrame(preparedTiming);
 					// 初期化やステップ数で同じ番号のパスに使うpipelineが変わる。
-					// 各pipelineのサンプル数は一定なので、同じ構成ならタイル分割の実測結果を引き継げる。
-					return { key: initialize ? 'initialize' : 'steps:' + stepCount, workPerPixel: 1 };
+					// 注入が有効なステップは入力のサンプリングと色変換も行うため、計測の条件に含める。
+					const injectInput = stepCount > 0 && inputs.injectionRate.value > 0;
+					return { key: initialize ? 'initialize' : 'steps:' + stepCount + ':injection:' + injectInput, workPerPixel: 1 };
 				},
 				render(frame) {
 					const { commandEncoder, time } = frame;
@@ -162,10 +160,14 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 						pass.end();
 					} else if (stepCount > 0) {
 						const stirring = Math.max(0, inputs.stirring.value);
+						// 保持率を時間に対する指数関数にし、ステップ数が違っても同じシミュレーション時間で同量を混ぜる。
+						const injectionWeight = -Math.expm1(-Math.max(0, inputs.injectionRate.value) / stepsPerSecond);
+						// この描画に届いた入力を一度束縛し、複数の固定ステップで共用する。
+						const inputGroup = inputBindings.getBindGroup();
 						// 描画フレームを分割しても回転角の列が一致するよう、固定ステップの通し番号から角度を決める。
 						for (let index = 0; index < stepCount; index++) {
 							const angle = 2 * Math.PI * randomAt(stepIndex++, ROTATION_SEED);
-							advectionValues.set({ orientation: [Math.cos(angle), Math.sin(angle)], stirring });
+							advectionValues.set({ orientation: [Math.cos(angle), Math.sin(angle)], stirring, injectionWeight });
 							encodedSteps.set(advectionBytes, index * stepStride);
 						}
 						device.queue.writeBuffer(stepBuffer, 0, encodedSteps, 0, stepCount * stepStride);
@@ -173,7 +175,8 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 							const nextState = 1 - currentState;
 							const pass = beginOutputPass(commandEncoder, stateViews[nextState]);
 							pass.setPipeline(advectionPipeline);
-							pass.setBindGroup(0, advectionGroups[currentState], [index * stepStride]);
+							pass.setBindGroup(0, inputGroup);
+							pass.setBindGroup(1, advectionGroups[currentState], [index * stepStride]);
 							pass.draw(3);
 							pass.end();
 							currentState = nextState;

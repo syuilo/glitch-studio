@@ -124,7 +124,18 @@ export async function run() {
 		return textureShaderInput(texture, { fitMode: 'stretch', wrapMode: 'clamp', filterMode: 'linear' });
 	}
 
+	function makeSolidFrame(premultipliedColor: readonly [number, number, number, number]) {
+		const frameSize = { width: 1, height: 1 };
+		const texture = device.createTexture({ size: frameSize, format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+		dispose.push(() => texture.destroy());
+		device.queue.writeTexture({ texture }, new Float16Array(premultipliedColor), { bytesPerRow: 8 }, frameSize);
+		return textureShaderInput(texture, { fitMode: 'stretch', wrapMode: 'clamp', filterMode: 'linear' });
+	}
+
 	try {
+		const injectionSeconds = 0.1;
+		const injectionMilliseconds = 1000 * injectionSeconds;
+		const halfInjectionRate = Math.LN2 / injectionSeconds;
 		const uniformParams: Record<string, unknown> = {};
 		const uniform = await place(uniformParams, {}, '512×256');
 		await uniform.render(0, 0);
@@ -134,6 +145,11 @@ export async function run() {
 		uniformParams.gloss = 0;
 		const hdr = await uniform.render(stepSeconds, stepMilliseconds);
 		check(hdr[0] > 1 && hdr[1] < 0 && hdr[3] === 0.25, 'HDR and signed color with premultiplied alpha');
+		uniformParams.input = [0, 0, 0, 0];
+		uniformParams.stirring = 0;
+		uniformParams.injectionRate = halfInjectionRate;
+		const fadedHdr = await uniform.render(stepSeconds + injectionSeconds, injectionMilliseconds);
+		check(maxDifference(fadedHdr, hdr.map(channel => channel * 0.5)) < 0.008, 'transparent uniform injection preserves premultiplied signed RGB');
 		await place({}, { simulationQuality: 'Low' }, '256×128');
 		await place({}, { simulationQuality: 'High' }, '1024×512');
 
@@ -199,6 +215,31 @@ export async function run() {
 		const fastFrame = await fastBatched.render(1 / 24, 1000 / 24);
 		await fastSplit.render(1 / 48, 1000 / 48);
 		check(maxDifference(fastFrame, await fastSplit.render(1 / 24, 1000 / 48)) === 0, '120 Hz catches up at four times speed and 24 fps');
+
+		const initialVideoFrame = makeSolidFrame([0, 0, 0.75, 0.75]);
+		const transparentVideoFrame = makeSolidFrame([0, 0, 0, 0]);
+		const redVideoFrame = makeSolidFrame([0.75, 0, 0, 0.75]);
+		for (const { label } of rates) {
+			const params = { input: initialVideoFrame, speed: 0, stirring: 0, gloss: 0, injectionRate: halfInjectionRate };
+			const injection = await place(params, { simulationQuality: 'Very Low', simulationRate: label }, '128×64');
+			const started = await injection.render(0, 0);
+			params.input = transparentVideoFrame;
+			const stopped = await injection.render(injectionSeconds, injectionMilliseconds);
+			check(maxDifference(stopped, started) === 0, 'zero speed freezes injection at ' + label);
+
+			params.speed = 1;
+			const faded = await injection.render(2 * injectionSeconds, injectionMilliseconds);
+			// 同じ半減時間を30・60・120 Hzで進め、描画内の全ステップで色とalphaが薄れることを確認する。
+			check(Math.abs(faded[3] - 0.375) < 0.003 && maxDifference(faded, started.map(channel => channel * 0.5)) < 0.003,
+				'transparent video halves the premultiplied history in simulation time at ' + label);
+
+			params.input = redVideoFrame;
+			params.speed = 2;
+			const injected = await injection.render(2.5 * injectionSeconds, injectionMilliseconds / 2);
+			// 倍速なら内容時刻の半分で同じ量を注入し、新しい借用テクスチャから色を取り込む。
+			check(Math.abs(injected[3] - 0.5625) < 0.003 && injected[0] > 0.1 && injected[2] < faded[2] * 0.5,
+				'advancing captures new video color and alpha at ' + label);
+		}
 
 		const error = await device.popErrorScope();
 		if (error != null) throw new Error(error.message);

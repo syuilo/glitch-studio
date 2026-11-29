@@ -1,11 +1,12 @@
 struct AdvectionStep {
 	orientation: vec2f,
 	stirring: f32,
+	injectionWeight: f32,
 };
 
-@group(0) @binding(0) var previousState: texture_2d<f32>;
-@group(0) @binding(1) var stateSampler: sampler;
-@group(0) @binding(2) var<uniform> step: AdvectionStep;
+@group(1) @binding(0) var previousState: texture_2d<f32>;
+@group(1) @binding(1) var stateSampler: sampler;
+@group(1) @binding(2) var<uniform> step: AdvectionStep;
 
 override SPATIAL_WIDTH: f32;
 override SPATIAL_HEIGHT: f32;
@@ -73,5 +74,10 @@ fn advect(@location(0) position: vec2f) -> @location(0) vec4f {
 	// 中心付近に色の流れを持続させる弱い駆動を足す。等方座標を使い、縦横比で駆動の形が伸びないようにする。
 	let drivePosition = position * spatialExtent;
 	let drive = 0.01 * step.stirring * drivePosition / (0.3 + 10.0 * dot(drivePosition, drivePosition));
-	return vec4f(color.rg + color.a * drive * STEP_DURATION_SCALE, color.b, color.a);
+	let advected = vec4f(color.rg + color.a * drive * STEP_DURATION_SCALE, color.b, color.a);
+	if (step.injectionWeight > 0.0) {
+		// 現在の位置で色とalphaを混ぜる。混ぜた色を次のステップの流れの計算にも使う。
+		return mix(advected, readSimulationInput(position), step.injectionWeight);
+	}
+	return advected;
 }
