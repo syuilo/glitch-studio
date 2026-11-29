@@ -1,0 +1,201 @@
+import colorSpace from '@gs/shared/gpu/color-space.wgsl?raw';
+import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
+import { getSpatialHalfExtent } from '@gs/shared/spatial-coordinate.ts';
+import { randomAt } from '@gs/shared/utility/random-at.ts';
+import type { EffectFrameContext, NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
+import { beginOutputPass } from '../../multipass.ts';
+import { createNativeEffectInputBindings } from '../../shader-input.ts';
+import advectionCode, { uniforms as advectionUniforms } from './advection.wgsl?shader';
+import initializeCode from './initialize.wgsl?raw';
+import lightingCode, { uniforms as lightingUniforms } from './lighting.shader.ts?shader';
+import type definition from './_def_.ts';
+
+type SimulationQuality = typeof definition.staticSettingDefs.simulationQuality.dataType.options[number];
+type SimulationRate = typeof definition.staticSettingDefs.simulationRate.dataType.options[number];
+
+const simulationLongSideCells: Record<SimulationQuality, number> = {
+	'Very Low': 128,
+	Low: 256,
+	Standard: 512,
+	High: 1024,
+	'Very High': 2048,
+};
+const REFERENCE_CELL_SIZE = 1 / 512;
+const REFERENCE_STEPS_PER_SECOND = 60;
+const MAX_CATCH_UP_SECONDS = 0.2;
+const simulationStepsPerSecond: Record<SimulationRate, number> = { '30 Hz': 30, '60 Hz': REFERENCE_STEPS_PER_SECOND, '120 Hz': 120 };
+const ROTATION_SEED = 0x2f6e2b1d;
+
+const implementation: NativeEffectImplementation<typeof definition.paramDefs, never, typeof definition.staticSettingDefs> = {
+	async init({ device, resolution, inputs, outputTextures, defaultVertexShaderModule, resources }) {
+		const output = outputTextures.get('output')!;
+		const halfExtent = getSpatialHalfExtent(resolution);
+		const constants = {
+			SPATIAL_WIDTH: 2 * halfExtent[0],
+			SPATIAL_HEIGHT: 2 * halfExtent[1],
+			REFERENCE_CELL_SIZE,
+		};
+		const longSideCells = simulationLongSideCells[resources.simulationQuality];
+		const simulationResolution = {
+			width: Math.max(1, Math.round(constants.SPATIAL_WIDTH * longSideCells)),
+			height: Math.max(1, Math.round(constants.SPATIAL_HEIGHT * longSideCells)),
+		};
+		const stepsPerSecond = simulationStepsPerSecond[resources.simulationRate];
+		const maxStepsPerRender = Math.round(MAX_CATCH_UP_SECONDS * stepsPerSecond);
+
+		const advectionValues = createShaderBuffer(advectionUniforms.step);
+		const advectionBytes = new Uint8Array(advectionValues.arrayBuffer);
+		const uniformAlignment = device.limits.minUniformBufferOffsetAlignment;
+		const stepStride = Math.ceil(advectionBytes.byteLength / uniformAlignment) * uniformAlignment;
+		const encodedSteps = new Uint8Array(maxStepsPerRender * stepStride);
+		const lightingValues = createShaderBuffer(lightingUniforms.lighting);
+		const advectionLayout = device.createBindGroupLayout({ entries: [
+			{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+			{ binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+			{ binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: advectionBytes.byteLength } },
+		] });
+		const inputBindings = createNativeEffectInputBindings({
+			device, resolution: simulationResolution, schema: { input: 'color' }, inputs, group: 0,
+		});
+		const ownedResources: (GPUTexture | GPUBuffer)[] = [];
+
+		function dispose(): void {
+			inputBindings.dispose();
+			for (const resource of ownedResources) resource.destroy();
+		}
+
+		try {
+			const vertex = { module: defaultVertexShaderModule };
+			const targets = [{ format: output.format }];
+			const [initializePipeline, advectionPipeline, lightingPipeline] = await Promise.all([
+				device.createRenderPipelineAsync({
+					layout: device.createPipelineLayout({ bindGroupLayouts: [inputBindings.layout] }),
+					vertex,
+					fragment: {
+						module: device.createShaderModule({ code: [inputBindings.code, colorSpace, initializeCode].join('\n') }),
+						entryPoint: 'initialize',
+						targets,
+					},
+				}),
+				device.createRenderPipelineAsync({
+					layout: device.createPipelineLayout({ bindGroupLayouts: [advectionLayout] }),
+					vertex,
+					fragment: {
+						module: device.createShaderModule({ code: advectionCode }),
+						entryPoint: 'advect',
+						targets,
+						constants: { ...constants, STEP_DURATION_SCALE: REFERENCE_STEPS_PER_SECOND / stepsPerSecond },
+					},
+				}),
+				device.createRenderPipelineAsync({
+					layout: 'auto',
+					vertex,
+					fragment: { module: device.createShaderModule({ code: lightingCode }), entryPoint: 'shade', targets, constants },
+				}),
+			]);
+
+			const stepBuffer = device.createBuffer({ size: encodedSteps.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+			ownedResources.push(stepBuffer);
+			const lightingBuffer = device.createBuffer({ size: lightingValues.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+			ownedResources.push(lightingBuffer);
+
+			const sampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', minFilter: 'linear', magFilter: 'linear' });
+			const stateViews = Array.from({ length: 2 }, () => {
+				const texture = device.createTexture({
+					size: simulationResolution,
+					format: output.format,
+					usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+				});
+				ownedResources.push(texture);
+				return texture.createView();
+			});
+			const advectionGroups = stateViews.map(view => device.createBindGroup({ layout: advectionLayout, entries: [
+				{ binding: 0, resource: view },
+				{ binding: 1, resource: sampler },
+				{ binding: 2, resource: { buffer: stepBuffer, size: advectionBytes.byteLength } },
+			] }));
+			const lightingGroups = stateViews.map(view => device.createBindGroup({ layout: lightingPipeline.getBindGroupLayout(0), entries: [
+				{ binding: 0, resource: view },
+				{ binding: 1, resource: sampler },
+				{ binding: 2, resource: { buffer: lightingBuffer } },
+			] }));
+			const outputView = output.createView();
+			let currentState = 0;
+			let previousTime: number | null = null;
+			let stepIndex = 0;
+			let fractionalSteps = 0;
+			let preparedTiming: Pick<EffectFrameContext, 'time' | 'timeDelta'> | null = null;
+
+			function planFrame({ time, timeDelta }: Pick<EffectFrameContext, 'time' | 'timeDelta'>) {
+				if (previousTime == null || time < previousTime || timeDelta < 0) {
+					return { initialize: true, stepCount: 0, remainingSteps: 0 };
+				}
+				const speed = inputs.speed.value;
+				const elapsedSteps = speed > 0 && time > previousTime && timeDelta > 0 ? timeDelta * speed * stepsPerSecond / 1000 : 0;
+				// シークや描画遅延で一度に進めるシミュレーション時間を、どのレートでも同じ長さまでに抑える。
+				const accumulatedSteps = Math.min(maxStepsPerRender, fractionalSteps + elapsedSteps);
+				const stepCount = Math.floor(accumulatedSteps + 1e-8);
+				return { initialize: false, stepCount, remainingSteps: Math.max(0, accumulatedSteps - stepCount) };
+			}
+
+			return {
+				prepare({ time, timeDelta }) { preparedTiming = { time, timeDelta }; },
+				getRenderWorkloadHint() {
+					if (preparedTiming == null) return null;
+					const { initialize, stepCount } = planFrame(preparedTiming);
+					// 初期化やステップ数で同じ番号のパスに使うpipelineが変わる。
+					// 各pipelineのサンプル数は一定なので、同じ構成ならタイル分割の実測結果を引き継げる。
+					return { key: initialize ? 'initialize' : 'steps:' + stepCount, workPerPixel: 1 };
+				},
+				render(frame) {
+					const { commandEncoder, time } = frame;
+					const { initialize, stepCount, remainingSteps } = planFrame(frame);
+					fractionalSteps = remainingSteps;
+					if (initialize) {
+						currentState = 0;
+						stepIndex = 0;
+						const inputGroup = inputBindings.getBindGroup();
+						const pass = beginOutputPass(commandEncoder, stateViews[currentState]);
+						pass.setPipeline(initializePipeline);
+						pass.setBindGroup(0, inputGroup);
+						pass.draw(3);
+						pass.end();
+					} else if (stepCount > 0) {
+						const stirring = Math.max(0, inputs.stirring.value);
+						// 描画フレームを分割しても回転角の列が一致するよう、固定ステップの通し番号から角度を決める。
+						for (let index = 0; index < stepCount; index++) {
+							const angle = 2 * Math.PI * randomAt(stepIndex++, ROTATION_SEED);
+							advectionValues.set({ orientation: [Math.cos(angle), Math.sin(angle)], stirring });
+							encodedSteps.set(advectionBytes, index * stepStride);
+						}
+						device.queue.writeBuffer(stepBuffer, 0, encodedSteps, 0, stepCount * stepStride);
+						for (let index = 0; index < stepCount; index++) {
+							const nextState = 1 - currentState;
+							const pass = beginOutputPass(commandEncoder, stateViews[nextState]);
+							pass.setPipeline(advectionPipeline);
+							pass.setBindGroup(0, advectionGroups[currentState], [index * stepStride]);
+							pass.draw(3);
+							pass.end();
+							currentState = nextState;
+						}
+					}
+					previousTime = time;
+					lightingValues.set({ gloss: Math.max(0, inputs.gloss.value) });
+					device.queue.writeBuffer(lightingBuffer, 0, lightingValues.arrayBuffer);
+					const pass = beginOutputPass(commandEncoder, outputView);
+					pass.setPipeline(lightingPipeline);
+					pass.setBindGroup(0, lightingGroups[currentState]);
+					pass.draw(3);
+					pass.end();
+				},
+				resetRenderHistory() { previousTime = null; },
+				dispose,
+			};
+		} catch (error) {
+			dispose();
+			throw error;
+		}
+	},
+};
+
+export default implementation;

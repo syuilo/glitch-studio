@@ -1,0 +1,11 @@
+import { test } from 'node:test';
+import { runEffectGpuTest } from './run-effect-gpu-test.mjs';
+
+// 【画像の色で渦が育ち、初期化・品質・固定ステップが反映される】
+// 画像の差し替えが履歴に混ざる回帰や、複数ステップの描画で同じ回転角を使う回帰を防ぐ。
+// 全品質で格子寸法が変わり、最大の格子でもタイル描画で移流できることを確認する。
+// 透明度とHDRを画像として扱えることも確認する。
+// レートごとの更新間隔、移流量と駆動量の換算、高レート・高倍率での追いつきを確認する。
+test('advects Color Vortex history using image colors and a fixed simulation step', { skip: process.env.CHROME_PATH == null, timeout: 60000 }, async () => {
+	await runEffectGpuTest(new URL('./helpers/color-vortex-gpu.ts', import.meta.url), 'run');
+});

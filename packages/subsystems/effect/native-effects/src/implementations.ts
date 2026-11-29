@@ -33,6 +33,7 @@ import colorClamp from './fx/colorClamp/_impl_.ts';
 import colorInterpolator from './fx/colorInterpolator/_impl_.ts';
 import colorMix from './fx/colorMix/_impl_.ts';
 import colorRamp from './fx/colorRamp/_impl_.ts';
+import colorVortex from './fx/colorVortex/_impl_.ts';
 import colorSelector from './fx/colorSelector/_impl_.ts';
 import colorSwitch from './fx/colorSwitch/_impl_.ts';
 import composeColor from './fx/composeColor/_impl_.ts';
@@ -223,6 +224,7 @@ export const nativeEffectImplementations = {
 	colorInterpolator,
 	colorMix,
 	colorRamp,
+	colorVortex,
 	colorSelector,
 	colorSwitch,
 	composeColor,

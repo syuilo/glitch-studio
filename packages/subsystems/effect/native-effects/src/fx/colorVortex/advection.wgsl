@@ -1,0 +1,77 @@
+struct AdvectionStep {
+	orientation: vec2f,
+	stirring: f32,
+};
+
+@group(0) @binding(0) var previousState: texture_2d<f32>;
+@group(0) @binding(1) var stateSampler: sampler;
+@group(0) @binding(2) var<uniform> step: AdvectionStep;
+
+override SPATIAL_WIDTH: f32;
+override SPATIAL_HEIGHT: f32;
+override REFERENCE_CELL_SIZE: f32;
+override STEP_DURATION_SCALE: f32;
+
+const DIRECTION_COUNT = 5u;
+const SCALE_COUNT = 8u;
+// 五角形の隣の頂点へ進む72°の回転。
+const DIRECTION_ROTATION = vec2f(0.3090169944, 0.9510565163);
+
+fn perpendicular(direction: vec2f) -> vec2f {
+	return vec2f(-direction.y, direction.x);
+}
+
+fn nextDirection(direction: vec2f) -> vec2f {
+	return DIRECTION_ROTATION.x * direction + DIRECTION_ROTATION.y * perpendicular(direction);
+}
+
+fn flowSignal(uv: vec2f) -> vec2f {
+	let color = textureSampleLevel(previousState, stateSampler, uv, 0);
+	// 乗算済みのR・Gから0.5に相当する量を引くと、未乗算色の偏りをalphaで重みづけできる。
+	// alphaが0の発光成分は色として運び、流れを駆動する信号からは除く。
+	return select(vec2f(0), color.rg - vec2f(0.5 * color.a), color.a > 0.0);
+}
+
+fn pairedContribution(uv: vec2f, radiusInUv: vec2f, direction: vec2f, otherDirection: vec2f) -> vec2f {
+	let signal = flowSignal(uv + (direction + otherDirection) * radiusInUv);
+	let tangent = perpendicular(direction);
+	let otherTangent = perpendicular(otherDirection);
+	return tangent * dot(otherTangent, signal) + otherTangent * dot(tangent, signal);
+}
+
+fn traceOffset(uv: vec2f, uvPerSpatialUnit: vec2f) -> vec2f {
+	var offset = vec2f(0);
+	var radius = REFERENCE_CELL_SIZE;
+	for (var scale = 0u; scale < SCALE_COUNT; scale++) {
+		let radiusInUv = radius * uvPerSpatialUnit;
+		var direction = step.orientation;
+		// 各近傍の循環を接線方向へ戻して合計する。2つの方向を入れ替えても参照位置は同じため、
+		// 同方向と、五角形で1・2頂点離れた組を一度ずつ読むだけで、両方の接線への寄与を求められる。
+		for (var index = 0u; index < DIRECTION_COUNT; index++) {
+			let adjacent = nextDirection(direction);
+			let tangent = perpendicular(direction);
+			let signal = flowSignal(uv + 2.0 * direction * radiusInUv);
+			offset += tangent * dot(tangent, signal);
+			offset += pairedContribution(uv, radiusInUv, direction, adjacent);
+			offset += pairedContribution(uv, radiusInUv, direction, nextDirection(adjacent));
+			direction = adjacent;
+		}
+		radius *= 2.0;
+	}
+	// 現在の画素へ到達した色の出発位置を読むため、得られた流れと逆方向へ辿る。
+	return -2.0 * REFERENCE_CELL_SIZE / f32(DIRECTION_COUNT) * offset;
+}
+
+@fragment
+fn advect(@location(0) position: vec2f) -> @location(0) vec4f {
+	let spatialExtent = vec2f(SPATIAL_WIDTH, SPATIAL_HEIGHT);
+	let uv = position * vec2f(0.5, -0.5) + vec2f(0.5);
+	let uvPerSpatialUnit = vec2f(1.0, -1.0) / spatialExtent;
+	// 60 Hzを基準に移流量と駆動量をステップの長さで換算し、1秒あたりの強さを揃える。
+	let sourceUv = uv + traceOffset(uv, uvPerSpatialUnit) * uvPerSpatialUnit * STEP_DURATION_SCALE;
+	let color = textureSampleLevel(previousState, stateSampler, sourceUv, 0);
+	// 中心付近に色の流れを持続させる弱い駆動を足す。等方座標を使い、縦横比で駆動の形が伸びないようにする。
+	let drivePosition = position * spatialExtent;
+	let drive = 0.01 * step.stirring * drivePosition / (0.3 + 10.0 * dot(drivePosition, drivePosition));
+	return vec4f(color.rg + color.a * drive * STEP_DURATION_SCALE, color.b, color.a);
+}

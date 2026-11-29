@@ -1,0 +1,52 @@
+import { defineNativeEffect } from '@gs/subsystems_effect_shared/effect-definition.ts';
+
+export default defineNativeEffect({
+	displayName: 'Color Vortex',
+	summary: {
+		'ja-JP': '画像の色から渦を生み、光沢のある塗料のように巻き込みます。',
+		'en-US': 'Turns the input image into glossy, swirling paint, with its colors driving the flow.',
+	},
+	kind: 'modify',
+	dependsOnRenderHistory: true,
+	tags: ['liquid', 'simulation', 'temporal'],
+	thumbnail: { mode: 'none' },
+	staticSettingDefs: {
+		simulationQuality: {
+			dataType: { kind: 'enum', options: ['Very Low', 'Low', 'Standard', 'High', 'Very High'] },
+			ui: { label: 'Simulation Quality' },
+			defaultValue: 'Standard',
+		},
+		simulationRate: {
+			dataType: { kind: 'enum', options: ['30 Hz', '60 Hz', '120 Hz'] },
+			ui: { label: 'Simulation Rate' },
+			defaultValue: '60 Hz',
+		},
+	},
+	paramDefs: {
+		input: {
+			dataType: { kind: 'color' },
+			ui: { label: 'Input', control: {} },
+			canNode: true,
+			defaultValue: [0, 0, 0, 0],
+		},
+		speed: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Speed', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },
+			defaultValue: 1,
+		},
+		stirring: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Stirring', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },
+			defaultValue: 1,
+		},
+		gloss: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Gloss', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },
+			defaultValue: 1,
+		},
+	},
+	primaryInputParameter: 'input',
+	resolutionInputParameters: ['input'],
+	outputDefs: { output: { dataType: { kind: 'color' } } },
+	primaryOutput: 'output',
+});
