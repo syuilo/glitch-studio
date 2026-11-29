@@ -91,6 +91,14 @@ export async function run() {
 		assert(changed(initial, await render(0, { tileGloss: 0 }), 0.015) > 150, 'the glaze adds visible reflections');
 		assert(changed(initial, await render(0, { lightIntensity: 0 }), 0.04) > 500, 'skylight visibly illuminates the room');
 		assert(initial.some((value, index) => index % 4 !== 3 && value > 1), 'highlight radiance above one is preserved');
+
+		// Seed 0の8.5秒では、この画素の壁タイルが天窓で照らされた床を映す。
+		// 水の集光を止め、周囲の淡い光沢だけでは生まれない明るさを確認する。
+		const floorReflection = await render(8.5, { causticsStrength: 0 });
+		const matteWall = await render(8.5, { causticsStrength: 0, tileGloss: 0 });
+		const reflectedFloorGreen = (45 * 112 + 73) * 4 + 1;
+		assert(floorReflection[reflectedFloorGreen] - matteWall[reflectedFloorGreen] > 0.10, 'the glazed wall reflects the sunlit floor');
+
 		const renderTiled = await createRenderer(112, 72, 0, undefined, 31);
 		assert(changed(initial, await renderTiled(0), 0) === 0, 'tiled output matches the full pass');
 		const frozenCamera = await createRenderer(72, 112, 0, 0);

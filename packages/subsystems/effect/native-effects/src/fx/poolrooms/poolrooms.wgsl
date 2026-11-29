@@ -34,6 +34,7 @@ struct Level {
 const EPSILON = 0.00032;
 const SURFACE_BIAS = 3.0 * EPSILON;
 const VIEW_DISTANCE = 6.0;
+const FLOOR_REFLECTION_DISTANCE = 2.4;
 const CORRIDOR_HALF_WIDTH = 0.122;
 const ARCH_SPRING_HEIGHT = 0.224;
 const POOL_FLOOR = -0.118;
@@ -298,11 +299,7 @@ fn flashlightHighlight(cosine: f32, surfaceSpread: f32) -> f32 {
 	return 0.0036 * (exponent + 2.0) * pow(clamp(cosine, 0.0, 1.0), exponent);
 }
 
-fn tileSpecular(room: Room, local: vec3f, direction: vec3f, normal: vec3f, glaze: f32, ambient: f32) -> vec3f {
-	if (glaze == 0.0 || frame.tileGloss == 0.0) { return vec3f(0.0); }
-	let reflected = reflect(direction, normal);
-	let grazing = 1.0 - clamp(dot(-direction, normal), 0.0, 1.0);
-	let fresnel = 0.04 + 0.96 * pow(grazing, 5.0);
+fn tileEnvironmentReflection(room: Room, local: vec3f, reflected: vec3f, ambient: f32) -> vec3f {
 	var radiance = ambient * mix(vec3f(0.10, 0.22, 0.22), vec3f(0.29, 0.33, 0.30), smoothstep(-0.15, 0.75, reflected.y));
 	if (reflected.y > 0.035 && room.skylightStrength > 0.0 && frame.lightIntensity > 0.0 && local.y < room.ceiling
 		&& rectangleClearance(local.xz, room.halfExtent) >= -EPSILON) {
@@ -313,7 +310,39 @@ fn tileSpecular(room: Room, local: vec3f, direction: vec3f, normal: vec3f, glaze
 		let aperture = smoothstep(-blur, blur, margin);
 		radiance += aperture * DAYLIGHT * (2.8 * room.skylightStrength * frame.lightIntensity);
 	}
-	return radiance * (glaze * frame.tileGloss * fresnel);
+	return radiance;
+}
+
+fn litFloorReflection(position: vec3f, normal: vec3f, reflected: vec3f, viewDistance: f32) -> vec3f {
+	if (frame.lightIntensity <= 0.0 || reflected.y >= -0.015 || position.y <= SURFACE_BIAS) { return vec3f(0.0); }
+	let floorDistance = -position.y / reflected.y;
+	if (floorDistance >= FLOOR_REFLECTION_DISTANCE) { return vec3f(0.0); }
+	let projected = position.xz + reflected.xz * floorDistance;
+	let cell = vec2i(floor(projected));
+	if (any(cell < vec2i(0)) || any(cell >= vec2i(GRID_SIZE))) { return vec3f(0.0); }
+	let room = readRoom(cell);
+	if (room.skylightStrength <= 0.0) { return vec3f(0.0); }
+	let local = projected - roomCenter(cell);
+	let localAbove = vec3f(local.x, 2.0 * SURFACE_BIAS, local.y);
+	// 床の平面との交点を先に調べ、プールのくぼみや壁の中を受光面にしない。
+	if (solidClearance(room, localAbove) <= EPSILON || solidClearance(room, vec3f(local.x, -SURFACE_BIAS, local.y)) >= 0.0) {
+		return vec3f(0.0);
+	}
+	let floorPosition = vec3f(projected.x, 0.0, projected.y);
+	let daylight = visibleDaylight(room, floorPosition, UP, cell);
+	if (daylight <= 0.0) { return vec3f(0.0); }
+	// 直射光のある候補だけを追跡する。通路の先も映しつつ、その間にある壁で反射を遮る。
+	let origin = position + normal * SURFACE_BIAS;
+	let toFloor = floorPosition + 2.0 * SURFACE_BIAS * UP - origin;
+	let reach = length(toFloor);
+	if (reach <= SURFACE_BIAS) { return vec3f(0.0); }
+	let obstruction = traceScene(origin, toFloor / reach, reach, 64u, false, false);
+	if (obstruction.surface != MISS || obstruction.distance < reach) { return vec3f(0.0); }
+	let footprint = frame.pixelAngle * (viewDistance + floorDistance) / max(0.26, -reflected.y)
+		+ 0.013 * (1.0 - frame.tileGloss) * floorDistance;
+	let albedo = tileMaterial(floorPosition, UP, footprint).albedo;
+	let falloff = exp(-0.28 * floorDistance) * (1.0 - smoothstep(0.75 * FLOOR_REFLECTION_DISTANCE, FLOOR_REFLECTION_DISTANCE, floorDistance));
+	return DAYLIGHT * albedo * (daylight * lightDirection(room).y * falloff);
 }
 
 fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, visibleFromCamera: bool) -> vec3f {
@@ -331,8 +360,18 @@ fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, vi
 	let ambient = vec3f(0.22, 0.36, 0.35) * illumination * (0.60 + 0.40 * occlusion) * (0.86 + 0.14 * normal.y);
 	let direct = max(0.0, dot(normal, lightDirection(room))) * visibleDaylight(room, position, normal, hit.cell);
 	let caustics = reflectedWaterCaustics(room, local, center, normal, footprint);
-	var radiance = material.albedo * (ambient + DAYLIGHT * (direct + caustics))
-		+ tileSpecular(room, local, direction, material.glazeNormal, material.glaze, illumination);
+	var radiance = material.albedo * (ambient + DAYLIGHT * (direct + caustics));
+	let glaze = material.glaze * frame.tileGloss;
+	if (glaze > 0.0) {
+		let reflected = reflect(direction, material.glazeNormal);
+		let grazing = 1.0 - clamp(dot(-direction, material.glazeNormal), 0.0, 1.0);
+		let fresnel = 0.04 + 0.96 * pow(grazing, 5.0);
+		var reflectedRadiance = tileEnvironmentReflection(room, local, reflected, illumination);
+		if (visibleFromCamera && dot(normal, reflected) > 0.0) {
+			reflectedRadiance += litFloorReflection(position, normal, reflected, viewDistance);
+		}
+		radiance += reflectedRadiance * (glaze * fresnel);
+	}
 	let flashlight = flashlightAt(position, visibleFromCamera);
 	if (flashlight > 0.0) {
 		let toCamera = normalize(frame.camera - position);
