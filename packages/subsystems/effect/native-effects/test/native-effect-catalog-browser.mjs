@@ -23,7 +23,10 @@ export async function renderCatalog() {
 						const instance = await create({ type: 'nativeEffect', id }, usedPorts, inputs);
 						try {
 							const initialPipelines = pipelines();
-							const frame = { time: 0, timeDelta: 0 };
+							// 波源がない間は描画パスを省くため、押下から波が発生するフレームを検証する。
+							const frame = id === 'interactiveRipplesSimulation'
+								? { time: 1 / 60, timeDelta: 1000 / 60, pointerClicks: [{ position: [0, 0], time: 0 }] }
+								: { time: 0, timeDelta: 0 };
 							await instance.prepare(frame);
 							const passes = render(instance, frame);
 							check(id === 'testStructArray' || passes > 0, 'no render pass');

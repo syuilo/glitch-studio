@@ -113,7 +113,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 				// ベイク、懐中電灯、水面の集光は描画負荷が変わるので、設定を切り替えたらタイル分割の計測を更新する。
 				const flashlight = inputs.flashlightIntensity.value > 0;
 				const caustics = inputs.lightIntensity.value > 0 && inputs.causticsStrength.value > 0;
-				return { key: Number(lightingBakePending) * 4 + Number(flashlight) * 2 + Number(caustics), workPerPixel: 1 };
+				return { key: `${lightingBakePending},${flashlight},${caustics}`, workPerPixel: 1 };
 			},
 			invalidateRenderCache() {
 				// ベイクを記録した描画が中断された場合、次の描画で作り直す。
