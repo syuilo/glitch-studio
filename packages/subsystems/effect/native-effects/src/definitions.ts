@@ -122,6 +122,7 @@ import pixelateTransition from './fx/pixelateTransition/_def_.ts';
 import pointNetwork3d from './fx/pointNetwork3d/_def_.ts';
 import pointerTrail from './fx/pointerTrail/_def_.ts';
 import polkadot from './fx/polkadot/_def_.ts';
+import poolrooms from './fx/poolrooms/_def_.ts';
 import position from './fx/position/_def_.ts';
 import positionTrail from './fx/positionTrail/_def_.ts';
 import pushTransition from './fx/pushTransition/_def_.ts';
@@ -310,6 +311,7 @@ export const nativeEffectDefinitions = {
 	pointNetwork3d,
 	pointerTrail,
 	polkadot,
+	poolrooms,
 	position,
 	positionTrail,
 	pushTransition,
