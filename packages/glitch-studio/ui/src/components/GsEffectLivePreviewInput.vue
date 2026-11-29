@@ -2,21 +2,30 @@
 <div :class="$style.root">
 	<GsSelect
 		data-test-effect-preview-input
-		:modelValue="sourceKind"
+		:modelValue="selection.kind"
 		:items="sourceKinds"
 		@update:modelValue="selectKind"
 	>
 		<template #label>{{ i18n.ts._EffectPreview.Input }}</template>
 	</GsSelect>
+	<GsSelect
+		v-if="selection.kind === 'sampleImage'"
+		data-test-effect-preview-sample-image
+		:modelValue="selection.sampleImageId"
+		:items="sampleImageItems"
+		@update:modelValue="selectSampleImage"
+	>
+		<template #label>{{ i18n.ts._EffectPreview.SampleImageType }}</template>
+	</GsSelect>
 	<GsButton
-		v-if="sourceKind === 'asset'"
+		v-if="selection.kind === 'asset'"
 		data-test-effect-preview-select-asset
 		@click="chooseAsset"
 	>
 		{{ selectedAsset?.name ?? i18n.ts._Assets.Select }}
 	</GsButton>
 	<GsPreviewDeviceSelect
-		v-if="selection?.kind === 'webcam' || selection?.kind === 'microphone'"
+		v-if="selection.kind === 'webcam' || selection.kind === 'microphone'"
 		:key="`${effectSource.type}:${effectSource.id}:${selection.kind}`"
 		:kind="selection.kind"
 		:deviceId="selection.deviceId"
@@ -52,10 +61,12 @@ import GsSelect from './common/GsSelect.vue';
 import GsSwitch from './common/GsSwitch.vue';
 import GsVideoControls from './common/GsVideoControls.vue';
 import GsPreviewDeviceSelect from './GsPreviewDeviceSelect.vue';
+import type { EffectLivePreviewMediaSelection, EffectLivePreviewSource } from '@/types/effect-live-preview.ts';
+import type { EffectLivePreviewSampleImageId } from '@/utility/effect-live-preview-sample-images.ts';
 import { useProjectSession } from '@/project-session.ts';
 import { i18n } from '@/i18n.ts';
 import { selectAsset } from '@/ui.ts';
-import type { EffectLivePreviewMediaSelection, EffectLivePreviewSource } from '@/types/effect-live-preview.ts';
+import { DEFAULT_EFFECT_LIVE_PREVIEW_SAMPLE_IMAGE_ID, EFFECT_LIVE_PREVIEW_SAMPLE_IMAGES } from '@/utility/effect-live-preview-sample-images.ts';
 
 const props = defineProps<{ effectSource: EffectLivePreviewSource }>();
 const emit = defineEmits<{ activate: [] }>();
@@ -63,18 +74,22 @@ const session = useProjectSession();
 const controller = session.effectLivePreviewManagerController;
 const assets = session.projectContext.stateManager.state.assets;
 const selection = computed(() => session.getEffectLivePreviewMediaSelection(props.effectSource));
-const sourceKind = computed(() => selection.value?.kind ?? null);
 const supportsAudioParameters = computed(() => props.effectSource.type === 'nodesEffectReference');
 const selectedAsset = computed(() => {
 	const current = selection.value;
-	return current?.kind === 'asset' ? assets.value.find(asset => asset.id === current.assetId) ?? null : null;
+	return current.kind === 'asset' ? assets.value.find(asset => asset.id === current.assetId) ?? null : null;
 });
 const sourceKinds = computed(() => [
-	{ value: null, label: i18n.ts.None },
+	{ value: 'none' as const, label: i18n.ts.None },
+	{ value: 'sampleImage' as const, label: i18n.ts._EffectPreview.SampleImage },
 	{ value: 'asset' as const, label: i18n.ts.Asset },
 	{ value: 'webcam' as const, label: i18n.ts._Webcam.Title },
 	{ value: 'microphone' as const, label: i18n.ts._EffectPreview.Microphone },
 ]);
+const sampleImageItems = computed(() => Object.entries(EFFECT_LIVE_PREVIEW_SAMPLE_IMAGES).map(([sampleImageId, sampleImage]) => ({
+	value: sampleImageId as EffectLivePreviewSampleImageId,
+	label: i18n.ts._EffectPreview[sampleImage.labelKey],
+})));
 const active = computed(() => {
 	const source = session.previewPlayback.livePreviewEffectSource.value;
 	return source?.type === props.effectSource.type && source.id === props.effectSource.id;
@@ -82,14 +97,23 @@ const active = computed(() => {
 const hasPlayback = computed(() => /^(video|audio)\//.test(selectedAsset.value?.fileDataType ?? ''));
 const hasLiveAudioSource = computed(() => {
 	const current = selection.value;
-	return (current?.kind === 'microphone' || (current?.kind === 'webcam' && supportsAudioParameters.value)) && current.deviceId != null;
+	return (current.kind === 'microphone' || (current.kind === 'webcam' && supportsAudioParameters.value)) && current.deviceId != null;
 });
 
-function selectKind(kind: EffectLivePreviewMediaSelection['kind'] | null) {
-	if (sourceKind.value === kind) return;
+function selectKind(kind: EffectLivePreviewMediaSelection['kind']) {
+	if (selection.value.kind === kind) return;
+	if (kind === 'sampleImage') {
+		selectSampleImage(DEFAULT_EFFECT_LIVE_PREVIEW_SAMPLE_IMAGE_ID);
+		return;
+	}
 	session.setEffectLivePreviewMediaSelection(props.effectSource, kind === 'asset' ? { kind, assetId: null }
-		: kind == null ? null
+		: kind === 'none' ? { kind }
 		: { kind, deviceId: null });
+}
+
+function selectSampleImage(sampleImageId: EffectLivePreviewSampleImageId) {
+	session.setEffectLivePreviewMediaSelection(props.effectSource, { kind: 'sampleImage', sampleImageId });
+	if (!active.value) emit('activate');
 }
 
 async function chooseAsset() {
@@ -104,10 +128,10 @@ async function chooseAsset() {
 }
 
 function selectDevice(deviceId: string | null) {
-	const kind = sourceKind.value;
-	if (kind !== 'webcam' && kind !== 'microphone') return;
-	if (selection.value?.kind === kind && selection.value.deviceId === deviceId) return;
-	session.setEffectLivePreviewMediaSelection(props.effectSource, { kind, deviceId });
+	const current = selection.value;
+	if (current.kind !== 'webcam' && current.kind !== 'microphone') return;
+	if (current.deviceId === deviceId) return;
+	session.setEffectLivePreviewMediaSelection(props.effectSource, { kind: current.kind, deviceId });
 	if (deviceId != null && !active.value) emit('activate');
 }
 </script>

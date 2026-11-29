@@ -11,11 +11,17 @@ async function bundle(path) {
 	const result = await build({
 		stdin: { contents: await readFile(new URL(path, import.meta.url), 'utf8'), loader: 'ts', resolveDir: fileURLToPath(new URL(path.replace(/[^/]+$/, ''), import.meta.url)) },
 		tsconfigRaw: {},
+		define: { 'import.meta.env.BASE_URL': '"/glitch-studio/"' },
 		bundle: true, platform: 'node', format: 'cjs', write: false,
 		plugins: [i18nPlugin, {
 			name: 'renderer-call-dependencies',
 			setup(build) {
-				build.onResolve({ filter: /.*/ }, args => args.kind === 'entry-point' || args.path === './RendererManagerControllerBase.ts' || args.path === './utility/preview-device.ts' || args.path === '@gs/subsystems_timeline_shared/layer-tree.ts' || args.path === '@gs/subsystems_timeline_shared/types.ts' || args.path === './types.ts' || args.path === '@gs/shared/resolution.ts' || args.path === '@gs/shared/file-source.ts' || args.path === '@gs/shared/utility/deep-clone.ts' || args.path === '@gs/shared/utility/deep-equal.ts' || args.path === '@gs/glitch-studio_shared/project/renderer-state.ts' ? undefined : { path: args.path, namespace: 'stub' });
+				const realDependencies = new Set([
+					'./RendererManagerControllerBase.ts', './utility/effect-live-preview-sample-images.ts', './utility/preview-device.ts', './types.ts',
+					'@gs/shared/resolution.ts', '@gs/shared/file-source.ts', '@gs/shared/utility/deep-clone.ts', '@gs/shared/utility/deep-equal.ts',
+					'@gs/subsystems_timeline_shared/layer-tree.ts', '@gs/subsystems_timeline_shared/types.ts', '@gs/glitch-studio_shared/project/renderer-state.ts',
+				]);
+				build.onResolve({ filter: /.*/ }, args => args.kind === 'entry-point' || realDependencies.has(args.path) ? undefined : { path: args.path, namespace: 'stub' });
 				build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: `
 					export const ref = value => ({ value });
 					export const shallowRef = ref;
@@ -123,8 +129,9 @@ async function fixture(t, options = {}) {
 	const context = {
 		dependencies, structuredClone, console, Error, Blob, URL, module: { exports: {} },
 		AbortController, AbortSignal, HTMLMediaElement: options.mediaElement ?? class {}, HTMLVideoElement: options.videoElement ?? class {},
+		createImageBitmap: options.createImageBitmap, VideoFrame: options.videoFrame,
 		navigator: { mediaDevices: { getUserMedia: options.getUserMedia }, gpu: { getPreferredCanvasFormat: () => 'rgba8unorm' } },
-		window: { requestAnimationFrame() { return 1; }, cancelAnimationFrame() {}, document: { createElement(tag) {
+		window: { fetch: options.fetch, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {}, document: { createElement(tag) {
 			if (tag === 'audio' && options.mediaElement != null) return new options.mediaElement();
 			if (tag === 'video' && options.videoElement != null) return new options.videoElement();
 			return canvas();
@@ -327,6 +334,52 @@ test('loads selected preview media and updates audio position while paused', asy
 	assert.equal(media.src, '');
 	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(instances[0].audioSourceUpdates, [asset.id, null]);
+});
+
+// 【同梱サンプルを静止画としてWorkerへ渡し、切り替え後に完了したデコード結果を破棄する】
+// 取得を中断しても実行中のデコードは完了するため、新しいサンプルを古い画像で上書きしないことを確認する。
+test('transfers one frame for the selected sample and closes stale bitmaps', async t => {
+	const requests = [];
+	const decodes = [];
+	const closedBitmaps = [];
+	const bitmap = marker => ({ marker, close() { closedBitmaps.push(marker); } });
+	const { controller, instances } = await fixture(t, {
+		async fetch(url, { signal }) {
+			requests.push({ url, signal });
+			return new Response();
+		},
+		createImageBitmap() {
+			const decode = Promise.withResolvers();
+			decodes.push(decode);
+			return decode.promise;
+		},
+		// Nodeで転送できるバッファを使い、Worker側でどの画像を受け取ったかを識別する。
+		videoFrame: class extends ArrayBuffer {
+			constructor(image, { timestamp }) {
+				super(2);
+				new Uint8Array(this).set([image.marker, timestamp]);
+			}
+			close() {}
+		},
+	});
+	controller.setPreviewInput({ kind: 'sampleImage', sampleImageId: 'crow' });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(decodes.length, 1);
+	controller.setPreviewInput({ kind: 'sampleImage', sampleImageId: 'grid' });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(requests.map(({ url }) => url), ['/glitch-studio/samples/crow.webp', '/glitch-studio/samples/grid.png']);
+	assert.equal(requests[0].signal.aborted, true);
+	decodes[1].resolve(bitmap(2));
+	await new Promise(resolve => setImmediate(resolve));
+	decodes[0].resolve(bitmap(1));
+	await new Promise(resolve => setImmediate(resolve));
+
+	const frames = instances[0].videoFrameUpdates.flatMap(([source]) => source?.kind === 'frame' ? [source.frame] : []);
+	assert.deepEqual(frames.map(frame => [...new Uint8Array(frame)]), [[2, 0]]);
+	assert.deepEqual(closedBitmaps, [2, 1]);
+	assert.deepEqual(instances[0].audioSourceUpdates, [null, null]);
+	assert.equal(controller.previewMediaElement.value, null);
+	assert.equal(controller.previewMediaError.value, null);
 });
 
 // 【プレビュー素材の読み取り失敗では古いフレームを解除し、レンダラーを動かし続ける】

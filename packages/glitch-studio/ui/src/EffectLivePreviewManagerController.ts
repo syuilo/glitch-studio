@@ -8,6 +8,8 @@ import { isVideoFrameAvailable } from './utility/video.ts';
 import { i18n } from './i18n.ts';
 import { RendererManagerControllerBase } from './RendererManagerControllerBase.ts';
 import { displayCpuPreviewFrame } from './utility/cpu-preview-display.ts';
+import { EFFECT_LIVE_PREVIEW_SAMPLE_IMAGES } from './utility/effect-live-preview-sample-images.ts';
+import type { EffectLivePreviewSampleImageId } from './utility/effect-live-preview-sample-images.ts';
 import { openPreviewDevice, previewDeviceConstraint } from './utility/preview-device.ts';
 import type { PreviewImageAnalysisSettings, PreviewImageAnalysisDisplaySettings } from '@gs/glitch-studio_shared/preview-image-analysis.ts';
 import type { AudioOutput } from './audio/audio-output.ts';
@@ -239,7 +241,13 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 		this.outputResolution.value = null;
 	}
 
-	public setPreviewInput(source: { kind: 'asset'; asset: Asset } | { kind: 'webcam'; deviceId: string; captureAudio: boolean } | { kind: 'microphone'; deviceId: string } | null) {
+	public setPreviewInput(source:
+		| { kind: 'sampleImage'; sampleImageId: EffectLivePreviewSampleImageId }
+		| { kind: 'asset'; asset: Asset }
+		| { kind: 'webcam'; deviceId: string; captureAudio: boolean }
+		| { kind: 'microphone'; deviceId: string }
+		| null,
+	) {
 		this.releasePreviewMedia();
 		if (!this.isReady.value) return;
 		const asset = source?.kind === 'asset' ? source.asset : null;
@@ -252,6 +260,12 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 		this.call('setPreviewAudioSource', [asset != null && fileError == null && (isAudio || isVideo) ? asset.id : null]);
 		if (fileError != null) {
 			this.previewMediaError.value = fileError;
+			return;
+		}
+		if (source?.kind === 'sampleImage') {
+			const lifetime = new AbortController();
+			this.releaseMedia = () => lifetime.abort();
+			void this.loadPreviewSampleImage(source.sampleImageId, lifetime.signal);
 			return;
 		}
 		if (source?.kind === 'microphone') {
@@ -327,6 +341,27 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 		if (url != null) {
 			media.src = url;
 		} else if (source?.kind === 'webcam' && video != null) this.startLiveCapture(source.deviceId, video, source.captureAudio);
+	}
+
+	private async loadPreviewSampleImage(sampleImageId: EffectLivePreviewSampleImageId, signal: AbortSignal) {
+		const { fileName } = EFFECT_LIVE_PREVIEW_SAMPLE_IMAGES[sampleImageId];
+		try {
+			const response = await window.fetch(`${import.meta.env.BASE_URL}samples/${fileName}`, { signal });
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			const bitmap = await createImageBitmap(await response.blob());
+			try {
+				// デコードは中断できないため、入力切替やWorker再生成の後に完了した画像は送信せず解放する。
+				if (signal.aborted) return;
+				this.pendingVideoFrame = new VideoFrame(bitmap, { timestamp: 0 });
+				void this.sendPendingVideoFrame();
+			} finally {
+				bitmap.close();
+			}
+		} catch (error) {
+			if (signal.aborted) return;
+			const detail = error instanceof Error ? error.message : String(error);
+			this.previewMediaError.value = `${i18n.ts._EffectPreview.SampleImageLoadFailed} (${detail})`;
+		}
 	}
 
 	private startLiveCapture(deviceId: string, video: HTMLVideoElement | null, captureWebcamAudio: boolean) {

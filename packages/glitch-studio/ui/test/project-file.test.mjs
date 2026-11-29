@@ -916,6 +916,47 @@ test('initializes only the primary Nodes Effect preview input and preserves its 
 	assert.deepEqual(projectSession.projectContext.snapshot().nodesEffects, nodesEffects);
 });
 
+// 【Effect Live Previewの初回はサンプル画像を使い、明示した入力は対象ごとに保持する】
+// UIがCrowを表示する場合は、プレビュー開始時にWorkerへも同じ画像を要求する。
+// 同じIDのNodes EffectとCustom Shader Effectを切り替えても、「なし」や別のサンプル画像を既定値で上書きしない。
+test('defaults to Crow and restores explicit preview inputs for each effect', async t => {
+	setup(t);
+	const customShaderEffect = evaluate(appBundle).createProjectCustomShaderEffect([]);
+	const { id } = customShaderEffect;
+	const nodesEffectSource = { type: 'nodesEffectReference', id };
+	const customShaderEffectSource = { type: 'customShaderEffectReference', id };
+	const { projectSession } = evaluateSession(project({
+		customShaderEffects: [customShaderEffect],
+		nodesEffects: [{ id, name: 'Nodes Effect', definition: testNodesEffect() }],
+	}));
+	t.after(() => projectSession.previewPlayback.dispose());
+	const previewInputs = [];
+	t.mock.method(projectSession.effectLivePreviewManagerController, 'setPreviewInput', input => previewInputs.push(input));
+	const crow = { kind: 'sampleImage', sampleImageId: 'crow' };
+	const grid = { kind: 'sampleImage', sampleImageId: 'grid' };
+	assert.deepEqual(projectSession.getEffectLivePreviewMediaSelection(nodesEffectSource), crow);
+	await startActiveProjectSession(projectSession);
+	assert.deepEqual(previewInputs.at(-1), crow);
+
+	projectSession.setEffectLivePreviewMediaSelection(nodesEffectSource, { kind: 'none' });
+	await nextTick();
+	assert.equal(previewInputs.at(-1), null);
+	projectSession.startCustomShaderEffectLivePreview(id);
+	await nextTick();
+	assert.deepEqual(previewInputs.at(-1), crow);
+	projectSession.setEffectLivePreviewMediaSelection(customShaderEffectSource, grid);
+	await nextTick();
+	assert.deepEqual(previewInputs.at(-1), grid);
+
+	projectSession.startNodesEffectLivePreview(id);
+	await nextTick();
+	assert.deepEqual(projectSession.getEffectLivePreviewMediaSelection(nodesEffectSource), { kind: 'none' });
+	assert.equal(previewInputs.at(-1), null);
+	projectSession.startCustomShaderEffectLivePreview(id);
+	await nextTick();
+	assert.deepEqual(previewInputs.at(-1), grid);
+});
+
 // 【Effect Live Preview引数だけの静的エラーは、Timelineへ切り替えると診断解除と再生成を行う】
 // プレビュー対象の変更はProjectの編集通知を出さない。
 // エラー表示だけが消えてWorkerを持たない状態のままにならないよう、両エンジンの復帰を確認する。

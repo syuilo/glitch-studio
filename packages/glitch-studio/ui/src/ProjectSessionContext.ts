@@ -42,6 +42,7 @@ import type { PreviewPlaybackState } from './PreviewPlaybackController.ts';
 import { RendererProjectSynchronizer } from './RendererProjectSynchronizer.ts';
 import { ProjectRenderValidation } from './ProjectRenderValidation.ts';
 import { PreviewRenderEngine } from './PreviewRenderEngine.ts';
+import { DEFAULT_EFFECT_LIVE_PREVIEW_SAMPLE_IMAGE_ID } from './utility/effect-live-preview-sample-images.ts';
 import { PreviewParameterEditingController } from './utility/preview-parameter-editing.ts';
 import { getImageAnalysisValueRange } from './utility/image-analysis-range.ts';
 import { getProjectDisplayName } from './utility/project-display-name.ts';
@@ -66,6 +67,10 @@ import { i18n } from '@/i18n.ts';
 import * as ui from '@/ui.ts';
 
 const DEFAULT_TIMELINE_PREVIEW_MOTION_BLUR_SAMPLES = 0;
+const DEFAULT_EFFECT_LIVE_PREVIEW_MEDIA_SELECTION = {
+	kind: 'sampleImage',
+	sampleImageId: DEFAULT_EFFECT_LIVE_PREVIEW_SAMPLE_IMAGE_ID,
+} as const satisfies EffectLivePreviewMediaSelection;
 
 export const TIMELINE_PREVIEW_MOTION_BLUR_SAMPLE_OPTIONS = [0, 2, 4, 8] as const;
 
@@ -380,8 +385,8 @@ export class ProjectSessionContext {
 			return source == null ? null : this.effectLivePreviewKey(source);
 		});
 		const previewMedia = computed(() => {
-			const key = activeEffectKey.value;
-			return key == null ? null : this.effectLivePreviewMediaSelections.get(key) ?? null;
+			const source = this.previewPlayback.livePreviewEffectSource.value;
+			return source == null ? null : this.getEffectLivePreviewMediaSelection(source);
 		});
 		const previewMediaAsset = computed(() => {
 			const selection = previewMedia.value;
@@ -391,7 +396,8 @@ export class ProjectSessionContext {
 			([isReady, _key, media, asset]) => {
 				if (!isReady) return;
 				const supportsAudio = this.previewPlayback.livePreviewEffectSource.value?.type === 'nodesEffectReference';
-				const input = asset != null ? { kind: 'asset' as const, asset }
+				const input = media?.kind === 'sampleImage' ? media
+					: asset != null ? { kind: 'asset' as const, asset }
 					: media?.kind === 'webcam' && media.deviceId != null ? { kind: 'webcam' as const, deviceId: media.deviceId, captureAudio: supportsAudio }
 					: media?.kind === 'microphone' && media.deviceId != null ? { kind: 'microphone' as const, deviceId: media.deviceId }
 					: null;
@@ -805,14 +811,12 @@ export class ProjectSessionContext {
 		void this.renderEngine.runRendererUpdate(() => this.effectLivePreviewManagerController.updateEffectLivePreviewResolution(resolution));
 	}
 
-	public getEffectLivePreviewMediaSelection(source: EffectLivePreviewSource): EffectLivePreviewMediaSelection | null {
-		return this.effectLivePreviewMediaSelections.get(this.effectLivePreviewKey(source)) ?? null;
+	public getEffectLivePreviewMediaSelection(source: EffectLivePreviewSource): EffectLivePreviewMediaSelection {
+		return this.effectLivePreviewMediaSelections.get(this.effectLivePreviewKey(source)) ?? DEFAULT_EFFECT_LIVE_PREVIEW_MEDIA_SELECTION;
 	}
 
-	public setEffectLivePreviewMediaSelection(source: EffectLivePreviewSource, selection: EffectLivePreviewMediaSelection | null) {
-		const key = this.effectLivePreviewKey(source);
-		if (selection == null) this.effectLivePreviewMediaSelections.delete(key);
-		else this.effectLivePreviewMediaSelections.set(key, selection);
+	public setEffectLivePreviewMediaSelection(source: EffectLivePreviewSource, selection: EffectLivePreviewMediaSelection) {
+		this.effectLivePreviewMediaSelections.set(this.effectLivePreviewKey(source), selection);
 	}
 
 	public getNodesEffectPreviewParamValues(id: string): EffectLivePreviewParamValues {
