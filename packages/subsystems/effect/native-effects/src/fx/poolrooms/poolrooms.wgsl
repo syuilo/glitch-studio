@@ -18,12 +18,16 @@ struct Room {
 	doors: u32,
 	poolHalfExtent: vec2f,
 	pillarRadius: f32,
-	skylightStrength: f32,
-	skylightCenter: vec2f,
+	openingStrength: f32,
+	openingCenter: vec2f,
 	lightSlope: vec2f,
 	centerOffset: vec2f,
-	joinedDoor: u32,
+	joinedDoors: u32,
 	floodedDoors: u32,
+	kind: u32,
+	openingWall: u32,
+	bridgeCenter: f32,
+	bridgeExit: f32,
 };
 
 struct Level {
@@ -41,8 +45,8 @@ const CORRIDOR_HALF_WIDTH = 0.122;
 const ARCH_SPRING_HEIGHT = 0.224;
 const POOL_FLOOR = -0.118;
 const WATER_HEIGHT = -0.014;
-const SKYLIGHT_DEPTH = 0.070;
-const SKYLIGHT_HALF_EXTENT = vec2f(0.132, 0.106);
+const TUNNEL_FLOOR = -0.49;
+const BRIDGE_HALF_WIDTH = 0.114;
 const DAYLIGHT = vec3f(1.0, 0.96, 0.83);
 const FLASHLIGHT_COLOR = vec3f(0.90, 0.96, 1.0);
 const DISTANT_COLOR = vec3f(0.0025, 0.005, 0.006);
@@ -99,11 +103,52 @@ fn waterClearance(room: Room, position: vec2f) -> f32 {
 	return clearance;
 }
 
+fn isBridge(room: Room) -> bool {
+	return room.kind == BRIDGE_ALONG_X || room.kind == BRIDGE_ALONG_Z;
+}
+
+fn tunnelClearance(room: Room, position: vec3f) -> f32 {
+	let bridgeAlongX = room.kind == BRIDGE_ALONG_X;
+	let across = select(position.z, position.x, bridgeAlongX);
+	let along = select(position.x, position.z, bridgeAlongX);
+	let radius = select(room.halfExtent.y, room.halfExtent.x, bridgeAlongX);
+	let halfLength = select(room.halfExtent.x, room.halfExtent.y, bridgeAlongX);
+	let arch = radius - length(vec2f(across, max(0.0, position.y - (room.ceiling - radius))));
+	return min(arch, min(halfLength - abs(along), position.y - TUNNEL_FLOOR));
+}
+
+fn bridgeDistance(room: Room, position: vec3f) -> f32 {
+	let bridgeAlongX = room.kind == BRIDGE_ALONG_X;
+	let across = select(position.z, position.x, bridgeAlongX);
+	let along = select(position.x, position.z, bridgeAlongX) - room.bridgeCenter;
+	let bridgeHalfSpan = select(room.halfExtent.y, room.halfExtent.x, bridgeAlongX);
+	let deckHeight = max(position.y, -0.057 - position.y);
+	let mainDeck = max(max(abs(across) - bridgeHalfSpan - 0.06, abs(along) - BRIDGE_HALF_WIDTH), deckHeight);
+	let railLength = abs(across) - (bridgeHalfSpan - 0.035);
+	let railSide = abs(abs(along) - (BRIDGE_HALF_WIDTH - 0.011));
+	let railTop = max(railSide - 0.009, abs(position.y - 0.092) - 0.009);
+	let post = max(max(railSide, abs(across - round(across / 0.115) * 0.115)) - 0.008, max(-position.y, position.y - 0.092));
+	var rail = max(railLength, min(railTop, post));
+	var deck = mainDeck;
+	if (room.bridgeExit != 0.0) {
+		// 曲がる経路では出口まで床を延ばし、その側の手すりを開けて橋の上で曲がれるようにする。
+		let exitDistance = along * room.bridgeExit;
+		let spurWidth = abs(across) - BRIDGE_HALF_WIDTH;
+		let spur = max(spurWidth, max(-exitDistance, exitDistance - 0.56));
+		deck = min(deck, max(spur, deckHeight));
+		rail = max(rail, -max(spurWidth - 0.016, -exitDistance));
+	}
+	return min(deck, rail);
+}
+
 fn solidClearance(room: Room, position: vec3f) -> f32 {
 	// 空洞の合成は空洞内を正に揃えて max を取る。得られる歩幅は実際の固体までの距離を越えない。
 	let roomPosition = position.xz - room.centerOffset;
 	var clearance = min(rectangleClearance(roomPosition, room.halfExtent), min(position.y, room.ceiling - position.y));
-	let corridorDoors = room.doors & ~room.joinedDoor;
+	let centered = vec3f(roomPosition.x, position.y, roomPosition.y);
+	let bridge = isBridge(room);
+	if (bridge) { clearance = tunnelClearance(room, centered); }
+	let corridorDoors = room.doors & ~room.joinedDoors;
 	if ((corridorDoors & (DOOR_POSITIVE_X | DOOR_NEGATIVE_X)) != 0u) {
 		let arch = archClearance(position.z, position.y);
 		if ((corridorDoors & DOOR_POSITIVE_X) != 0u) { clearance = max(clearance, corridorClearance(position.x, arch)); }
@@ -118,40 +163,26 @@ fn solidClearance(room: Room, position: vec3f) -> f32 {
 		let pit = min(waterClearance(room, position.xz), min(position.y - POOL_FLOOR, 0.08 - position.y));
 		clearance = max(clearance, pit);
 	}
-	if (room.skylightStrength > 0.0) {
-		let shaft = min(rectangleClearance(roomPosition - room.skylightCenter, SKYLIGHT_HALF_EXTENT),
-			min(position.y - room.ceiling + 0.07, room.ceiling + SKYLIGHT_DEPTH - position.y));
-		clearance = max(clearance, shaft);
+	if (room.openingStrength > 0.0) {
+		clearance = max(clearance, daylightOpeningClearance(room, position));
 	}
 	if (room.pillarRadius > 0.0) {
 		let nearestPillar = abs(roomPosition) - (room.halfExtent - 0.049);
-		clearance = min(clearance, length(nearestPillar) - room.pillarRadius);
+		var pillarOffset = nearestPillar;
+		if (room.kind == COLUMN_HALL) {
+			// 最寄りの1本で柱列全体との距離を求める。半間ずらすことで柱の列とカメラの経路が重ならない。
+			let column = clamp(round(roomPosition / COLUMN_SPACING - 0.5) + 0.5, vec2f(-2.5), vec2f(2.5));
+			pillarOffset = roomPosition - column * COLUMN_SPACING;
+		}
+		clearance = min(clearance, length(pillarOffset) - room.pillarRadius);
 	}
+	if (bridge) { clearance = min(clearance, bridgeDistance(room, centered)); }
 	return clearance;
 }
 
 fn nonzeroDirection(direction: vec3f) -> vec3f {
 	let magnitude = max(abs(direction), vec3f(1e-7));
 	return select(-magnitude, magnitude, direction >= vec3f(0.0));
-}
-
-fn beamLight(room: Room, origin: vec3f, direction: vec3f, start: f32, end: f32) -> f32 {
-	if (room.skylightStrength == 0.0 || end <= start) { return 0.0; }
-	// 光の方向に沿って天窓に投影すると、斜めの光の筋を直方体としてクリップできる。
-	// 各区画を抜けるときに区間長を積分するため、小さな天窓もレイの歩幅によらず見える。
-	let projected = origin.xz - room.centerOffset - room.skylightCenter + room.lightSlope * (room.ceiling + 0.5 * SKYLIGHT_DEPTH - origin.y);
-	let projectedDirection = direction.xz - room.lightSlope * direction.y;
-	let projectedOrigin = vec3f(projected.x, origin.y, projected.y);
-	let projectedRay = nonzeroDirection(vec3f(projectedDirection.x, direction.y, projectedDirection.y));
-	let extent = SKYLIGHT_HALF_EXTENT - abs(room.lightSlope) * (0.5 * SKYLIGHT_DEPTH);
-	let lower = (vec3f(-extent.x, 0.0, -extent.y) - projectedOrigin) / projectedRay;
-	let upper = (vec3f(extent.x, room.ceiling, extent.y) - projectedOrigin) / projectedRay;
-	let entry = min(lower, upper);
-	let exit = max(lower, upper);
-	let near = max(start, max(entry.x, max(entry.y, entry.z)));
-	let far = min(end, min(exit.x, min(exit.y, exit.z)));
-	let lengthInBeam = max(0.0, far - near);
-	return room.skylightStrength * exp(-0.30 * near) * (1.0 - exp(-0.83 * lengthInBeam));
 }
 
 fn traceScene(origin: vec3f, direction: vec3f, maximumDistance: f32, maximumSteps: u32, includeWater: bool, includeBeam: bool) -> Hit {
@@ -252,42 +283,6 @@ fn tileMaterial(position: vec3f, normal: vec3f, pixelFootprint: f32) -> TileMate
 	return TileMaterial(mix(tileColor * tint, vec3f(0.35, 0.50, 0.47), grout), 1.0 - grout, glazeNormal);
 }
 
-fn lightDirection(room: Room) -> vec3f {
-	return normalize(vec3f(room.lightSlope.x, 1.0, room.lightSlope.y));
-}
-
-fn skylightMargin(room: Room, position: vec3f, slope: vec2f) -> f32 {
-	let atOpening = position.xz - room.centerOffset - room.skylightCenter + slope * (room.ceiling - position.y);
-	let atTop = atOpening + slope * SKYLIGHT_DEPTH;
-	return min(rectangleClearance(atOpening, SKYLIGHT_HALF_EXTENT), rectangleClearance(atTop, SKYLIGHT_HALF_EXTENT));
-}
-
-fn unitDaylight(room: Room, position: vec3f, normal: vec3f, cell: vec2i) -> f32 {
-	if (room.skylightStrength == 0.0 || position.y >= room.ceiling) { return 0.0; }
-	let toLight = lightDirection(room);
-	let center = cellCenter(cell);
-	let margin = skylightMargin(room, position - vec3f(center.x, 0.0, center.y), room.lightSlope);
-	if (margin <= 0.0) { return 0.0; }
-	let shadowOrigin = position + normal * SURFACE_BIAS;
-	let shadowLength = (room.ceiling + SKYLIGHT_DEPTH - shadowOrigin.y) / toLight.y - SURFACE_BIAS;
-	let occluder = traceScene(shadowOrigin, toLight, shadowLength, 40u, false, false);
-	if (occluder.surface != MISS || occluder.distance < shadowLength) { return 0.0; }
-	return room.skylightStrength * smoothstep(0.0, 0.018, margin);
-}
-
-fn visibleDaylight(room: Room, position: vec3f, normal: vec3f, cell: vec2i) -> f32 {
-	if (frame.lightIntensity <= 0.0) { return 0.0; }
-	return frame.lightIntensity * unitDaylight(room, position, normal, cell);
-}
-
-fn hitsSkylight(room: Room, position: vec3f) -> bool {
-	return room.skylightStrength > 0.0 && position.y > room.ceiling + SKYLIGHT_DEPTH - 2.0 * EPSILON;
-}
-
-fn unitSkylightRadiance(room: Room) -> vec3f {
-	return DAYLIGHT * (2.8 * room.skylightStrength);
-}
-
 fn flashlightAt(position: vec3f, visibleFromCamera: bool) -> f32 {
 	if (frame.flashlightIntensity <= 0.0) { return 0.0; }
 	let offset = position - frame.camera;
@@ -325,9 +320,10 @@ fn solidSurface(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, 
 	let room = readRoom(hit.cell);
 	let center = cellCenter(hit.cell);
 	let local = position - vec3f(center.x, 0.0, center.y);
-	if (hitsSkylight(room, position)) {
-		let sky = unitSkylightRadiance(room) * frame.lightIntensity;
-		return SolidSurface(sky, vec3f(0.0), -UP, -UP, 0.0);
+	if (hitsDaylightOpening(room, local)) {
+		let sky = unitOpeningRadiance(room) * frame.lightIntensity;
+		let normal = -daylightOpening(room).outward;
+		return SolidSurface(sky, vec3f(0.0), normal, normal, 0.0);
 	}
 	let normal = solidNormal(room, local);
 	let footprint = (frame.pixelAngle * viewDistance + blur) / max(0.26, abs(dot(normal, direction)));
@@ -389,15 +385,16 @@ fn causticPattern(surfacePosition: vec2f, footprint: f32) -> f32 {
 }
 
 fn reflectedWaterCaustics(room: Room, local: vec3f, center: vec2f, normal: vec3f, footprint: f32) -> f32 {
-	if (!hasWater(room) || room.skylightStrength == 0.0 || frame.lightIntensity == 0.0 || frame.causticsStrength == 0.0
+	if (!hasWater(room) || room.openingStrength == 0.0 || frame.lightIntensity == 0.0 || frame.causticsStrength == 0.0
 		|| local.y <= 0.0 || local.y > room.ceiling || rectangleClearance(local.xz - room.centerOffset, room.halfExtent) < -EPSILON) {
 		return 0.0;
 	}
-	// 天窓を水面の下に鏡映し、受光点と鏡像を結ぶ線から水面上の反射点を求める。
+	// 採光口を水面の下に鏡映し、受光点と鏡像を結ぶ線から水面上の反射点を求める。
 	// 水面から縁の高さまでを通れる場所に限ると、模様が乾いた床やプールの縁を貫いて現れない。
-	let apertureCenter = room.skylightCenter + room.centerOffset;
-	let skylightImage = vec3f(apertureCenter.x, 2.0 * WATER_HEIGHT - room.ceiling - 0.5 * SKYLIGHT_DEPTH, apertureCenter.y);
-	let reflectedPath = skylightImage - local;
+	let opening = daylightOpening(room);
+	let apertureCenter = opening.center + opening.outward * (0.5 * OPENING_DEPTH);
+	let openingImage = vec3f(apertureCenter.x, 2.0 * WATER_HEIGHT - apertureCenter.y, apertureCenter.z);
+	let reflectedPath = openingImage - local;
 	let fraction = (WATER_HEIGHT - local.y) / reflectedPath.y;
 	let waterPosition = local.xz + fraction * reflectedPath.xz;
 	let atRimHeight = local.xz - (local.y / reflectedPath.y) * reflectedPath.xz;
@@ -405,12 +402,14 @@ fn reflectedWaterCaustics(room: Room, local: vec3f, center: vec2f, normal: vec3f
 	if (poolMargin <= 0.0) { return 0.0; }
 	let receiver = max(0.0, dot(normalize(reflectedPath), normal));
 	if (receiver <= 0.0) { return 0.0; }
-	let toSkylightSlope = reflectedPath.xz / -reflectedPath.y;
-	let aperture = skylightMargin(room, vec3f(waterPosition.x, WATER_HEIGHT, waterPosition.y), toSkylightSlope);
+	let toOpening = openingCoordinates(opening, vec3f(reflectedPath.x, -reflectedPath.y, reflectedPath.z));
+	if (toOpening.z <= EPSILON) { return 0.0; }
+	let entry = vec3f(waterPosition.x, WATER_HEIGHT, waterPosition.y);
+	let aperture = openingMargin(openingCoordinates(opening, entry - opening.center), opening.halfExtent, toOpening.xy / toOpening.z);
 	if (aperture <= 0.0) { return 0.0; }
 	let pattern = causticPattern(center + waterPosition, footprint * (1.0 - fraction) + 0.002 * local.y);
 	let falloff = exp(-1.25 * local.y) * smoothstep(0.0, 0.018, poolMargin) * smoothstep(0.0, 0.018, aperture);
-	return 0.52 * room.skylightStrength * frame.lightIntensity * frame.causticsStrength * receiver * pattern * falloff;
+	return 0.52 * room.openingStrength * frame.lightIntensity * frame.causticsStrength * receiver * pattern * falloff;
 }
 
 struct WaterSurface {
@@ -452,7 +451,7 @@ fn waterSurface(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, 
 	let indirect = indirectLightAt(receiverRoom, bottom.cell, receiverLocal, receiverNormal);
 	let underwaterFlashlight = flashlight * max(0.0, dot(receiverNormal, -transmitted));
 	var underwater = tile * (indirect * vec3f(0.57, 0.94, 1.0) + 0.72 * FLASHLIGHT_COLOR * underwaterFlashlight);
-	if (room.skylightStrength > 0.0 && frame.lightIntensity > 0.0) {
+	if (room.openingStrength > 0.0 && frame.lightIntensity > 0.0) {
 		let toWater = -refract(-lightDirection(room), UP, 1.0 / 1.333);
 		let waterEntry = receiver + toWater * ((WATER_HEIGHT - receiver.y) / toWater.y);
 		let poolMargin = waterClearance(room, waterEntry.xz - center);

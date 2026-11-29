@@ -4,7 +4,9 @@ import { createEffectInstance } from '@gs/subsystems_effect_renderer/create-effe
 import type { NativeParameterValues } from '../../src/multipass.ts';
 import definition from '../../src/fx/poolrooms/_def_.ts';
 import implementation from '../../src/fx/poolrooms/_impl_.ts';
-import { DOOR_NEGATIVE_X, DOOR_NEGATIVE_Z, DOOR_POSITIVE_X, DOOR_POSITIVE_Z, generatePoolroomsLevel, GRID_SIZE } from '../../src/fx/poolrooms/level.ts';
+import {
+	BRIDGE_ALONG_X, BRIDGE_ALONG_Z, COLUMN_HALL, DOOR_NEGATIVE_X, DOOR_NEGATIVE_Z, DOOR_POSITIVE_X, DOOR_POSITIVE_Z, generatePoolroomsLevel, GRID_SIZE,
+} from '../../src/fx/poolrooms/level.ts';
 import shader, { uniforms } from '../../src/fx/poolrooms/poolrooms.shader.ts?shader';
 import { createTestInputs, nativeEffectProbe } from './native-effect-probe.ts';
 
@@ -18,17 +20,26 @@ function assert(condition: boolean, message: string) {
 async function verifyGeometryAcrossCells(device: GPUDevice) {
 	const { rooms } = generatePoolroomsLevel(0);
 	const directions = [[1, 0, DOOR_POSITIVE_X], [-1, 0, DOOR_NEGATIVE_X], [0, 1, DOOR_POSITIVE_Z], [0, -1, DOOR_NEGATIVE_Z]];
-	const hallIndex = rooms.findIndex(room => room.joinedDoor !== 0 && room.poolHalfExtent[0] > 0);
-	const [hallX, hallZ] = directions.find(([, , door]) => door === rooms[hallIndex].joinedDoor)!;
+	const hallIndex = rooms.findIndex(room => room.kind === 0 && room.joinedDoors !== 0 && room.poolHalfExtent[0] > 0);
+	const [hallX, hallZ] = directions.find(([, , door]) => (door & rooms[hallIndex].joinedDoors) !== 0)!;
 	const hallLength = 0.5 + rooms[hallIndex].halfExtent[hallX !== 0 ? 0 : 1];
 
-	const corridorIndex = rooms.findIndex((room, index) => room.joinedDoor === 0 && directions.some(([x, z, door]) =>
-		(room.floodedDoors & door) !== 0 && rooms[index + x + z * GRID_SIZE].joinedDoor === 0));
+	const corridorIndex = rooms.findIndex((room, index) => room.joinedDoors === 0 && directions.some(([x, z, door]) =>
+		(room.floodedDoors & door) !== 0 && rooms[index + x + z * GRID_SIZE].joinedDoors === 0));
 	const [wetX, wetZ] = directions.find(([x, z, door]) => (rooms[corridorIndex].floodedDoors & door) !== 0
-		&& rooms[corridorIndex + x + z * GRID_SIZE].joinedDoor === 0)!;
+		&& rooms[corridorIndex + x + z * GRID_SIZE].joinedDoors === 0)!;
 	const wetOriginX = corridorIndex % GRID_SIZE + 0.5 + wetX * 0.44;
 	const wetOriginZ = Math.floor(corridorIndex / GRID_SIZE) + 0.5 + wetZ * 0.44;
 	const receiverCell = corridorIndex + wetX + wetZ * GRID_SIZE;
+	const columnIndex = rooms.findIndex(room => room.kind === COLUMN_HALL);
+	const columnRoom = rooms[columnIndex];
+	const columnCenter = [columnIndex % GRID_SIZE + 0.5 + columnRoom.centerOffset[0],
+		Math.floor(columnIndex / GRID_SIZE) + 0.5 + columnRoom.centerOffset[1]];
+	const bridgeIndex = rooms.findIndex(room => (room.kind === BRIDGE_ALONG_X && room.centerOffset[1] + room.bridgeCenter === 0)
+		|| (room.kind === BRIDGE_ALONG_Z && room.centerOffset[0] + room.bridgeCenter === 0));
+	const bridgeRoom = rooms[bridgeIndex];
+	const tunnelLength = bridgeRoom.halfExtent[bridgeRoom.kind === BRIDGE_ALONG_X ? 1 : 0] + Math.abs(bridgeRoom.bridgeCenter);
+	const windowIndex = rooms.findIndex(room => room.openingWall !== 0);
 	const module = device.createShaderModule({ code: shader + /* wgsl */ `
 @group(0) @binding(4) var<storage, read_write> samples: array<vec4f>;
 @compute @workgroup_size(1)
@@ -45,14 +56,57 @@ fn verifyGeometry() {
 		vec3f(${wetX}, 0.0, ${wetZ}), 0.20, 96u, false, false);
 	samples[0] = vec4f(f32(hall.surface), hall.distance, f32(water.surface), f32(water.cell.x + water.cell.y * GRID_SIZE));
 	samples[1] = vec4f(surface.y, f32(bottom.surface), surface.y - bottom.distance, select(-1.0, crossing.distance, crossing.surface == MISS));
+
+	// 広間の区画境界を挟んで別々の柱に当たる。柱の間を通るレイは床下でも境界で止まらない。
+	let colonnade = vec3f(${columnCenter[0]}, 0.28, ${columnCenter[1]});
+	let east = vec3f(1.0, 0.0, 0.0);
+	let row = colonnade + vec3f(-0.26, 0.0, 0.5 * COLUMN_SPACING);
+	let firstColumn = traceScene(row, east, 0.24, 96u, false, false);
+	let nextColumn = traceScene(row + east * COLUMN_SPACING, east, 0.24, 96u, false, false);
+	let hallWater = traceScene(colonnade, -UP, 0.5, 96u, true, false);
+	let hallUnderwater = traceScene(vec3f(colonnade.x - 0.16, -0.066, colonnade.z), east, 0.32, 96u, false, false);
+	samples[2] = vec4f(select(-1.0, firstColumn.distance, firstColumn.surface == SOLID),
+		select(-1.0, nextColumn.distance, nextColumn.surface == SOLID),
+		select(-1.0, colonnade.y - hallWater.distance, hallWater.surface == WATER),
+		select(-1.0, hallUnderwater.distance, hallUnderwater.surface == MISS));
+
+	// 橋の中央、手すり、その外側のトンネル底を別々の高さに描画する。
+	let bridge = vec3f(${bridgeIndex % GRID_SIZE + 0.5}, 0.155, ${Math.floor(bridgeIndex / GRID_SIZE) + 0.5});
+	let bridgeRoom = level.rooms[${bridgeIndex}];
+	let alongTunnel = select(east, vec3f(0.0, 0.0, 1.0), bridgeRoom.kind == BRIDGE_ALONG_X) * select(1.0, -1.0, bridgeRoom.bridgeExit > 0.0);
+	let deck = traceScene(bridge, -UP, 1.0, 96u, true, false);
+	let rail = traceScene(bridge + alongTunnel * 0.103, -UP, 1.0, 96u, true, false);
+	let tunnel = traceScene(bridge + alongTunnel * 0.265, -UP, 1.0, 96u, true, false);
+	let towardFarEnd = -sign(bridgeRoom.bridgeCenter) * select(east, vec3f(0.0, 0.0, 1.0), bridgeRoom.kind == BRIDGE_ALONG_X);
+	let farEnd = traceScene(vec3f(bridge.x, -0.24, bridge.z), towardFarEnd, 3.1, 96u, false, false);
+	samples[3] = vec4f(select(-1.0, bridge.y - deck.distance, deck.surface == SOLID),
+		select(-1.0, bridge.y - rail.distance, rail.surface == SOLID),
+		select(-1.0, bridge.y - tunnel.distance, tunnel.surface == SOLID),
+		select(-1.0, farEnd.distance, farEnd.surface == SOLID));
+
+	let windowCell = vec2i(${windowIndex % GRID_SIZE}, ${Math.floor(windowIndex / GRID_SIZE)});
+	let window = readRoom(windowCell);
+	let aperture = daylightOpening(window);
+	let face = aperture.center + vec3f(${windowIndex % GRID_SIZE + 0.5}, 0.0, ${Math.floor(windowIndex / GRID_SIZE) + 0.5});
+	let windowView = face - 0.22 * aperture.outward;
+	let windowHit = traceScene(windowView, aperture.outward, 0.4, 96u, false, true);
+	let hitLocal = aperture.center + (windowHit.distance - 0.22) * aperture.outward;
+	let toWindow = lightDirection(window);
+	let shaftMiddle = face + 0.5 * OPENING_DEPTH * aperture.outward;
+	let sunlitWater = shaftMiddle - ((shaftMiddle.y - WATER_HEIGHT) / toWindow.y) * toWindow;
+	samples[4] = vec4f(select(-1.0, windowHit.distance, windowHit.surface == SOLID && hitsDaylightOpening(window, hitLocal)),
+		unitDaylight(window, sunlitWater, UP, windowCell),
+		unitDaylight(window, sunlitWater + vec3f(0.0, 0.27, 0.0), UP, windowCell),
+		sampleProbePath(windowView, aperture.outward, 0u).g);
 }
 ` });
 	const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'verifyGeometry' } });
 	const values = createShaderBuffer(uniforms.level);
 	values.set({ rooms });
 	const levelBuffer = device.createBuffer({ size: values.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-	const results = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-	const readback = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+	const size = 5 * 16;
+	const results = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+	const readback = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 	try {
 		device.queue.writeBuffer(levelBuffer, 0, values.arrayBuffer);
 		const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
@@ -65,16 +119,28 @@ fn verifyGeometry() {
 		pass.setBindGroup(0, bindGroup);
 		pass.dispatchWorkgroups(1);
 		pass.end();
-		encoder.copyBufferToBuffer(results, 0, readback, 0, 32);
+		encoder.copyBufferToBuffer(results, 0, readback, 0, size);
 		device.queue.submit([encoder.finish()]);
 		await readback.mapAsync(GPUMapMode.READ);
-		const [hallHit, hallDistance, waterHit, waterCell, waterLevel, bottomHit, bottomLevel, crossingDistance] =
-			new Float32Array(readback.getMappedRange());
+		const [
+			hallHit, hallDistance, waterHit, waterCell, waterLevel, bottomHit, bottomLevel, crossingDistance,
+			firstColumn, nextColumn, hallWaterLevel, underwaterDistance, deckHeight, railHeight, tunnelHeight, farEnd,
+			windowDepth, sunlitPool, shadedPool, bakedWindow,
+		] = new Float32Array(readback.getMappedRange());
 		readback.unmap();
 		assert(hallHit === 1 && Math.abs(hallDistance - hallLength) < 0.004, 'the tall room is open across the cell boundary');
 		assert(waterHit === 2 && waterCell === receiverCell && Math.abs(waterLevel + 0.014) < 0.001, 'the ray sees water on the other side of the corridor');
 		assert(bottomHit === 1 && Math.abs(bottomLevel + 0.118) < 0.004, 'the flooded corridor has a submerged floor');
 		assert(Math.abs(crossingDistance - 0.20) < 0.001, 'the flooded corridor has no submerged wall at the cell boundary');
+		const columnDistance = 0.125 - columnRoom.pillarRadius;
+		assert(Math.abs(firstColumn - columnDistance) < 0.002 && Math.abs(nextColumn - columnDistance) < 0.002,
+			'the flooded hall has rows of columns across cell boundaries');
+		assert(Math.abs(hallWaterLevel + 0.014) < 0.001 && Math.abs(underwaterDistance - 0.32) < 0.001, 'the hall is flooded across the cell boundary');
+		assert(Math.abs(deckHeight) < 0.001 && railHeight > 0.08 && tunnelHeight < -0.48 && tunnelHeight > -0.5,
+			'the bridge has a deck and rails above the tunnel floor');
+		assert(tunnelLength > 2 && Math.abs(farEnd - tunnelLength) < 0.004, 'the tunnel extends below the bridge across multiple cells');
+		assert(Math.abs(windowDepth - 0.29) < 0.004 && sunlitPool > 1.0 && shadedPool === 0 && bakedWindow > 3.0,
+			'the side window sends direct light into the pool and feeds the indirect light bake');
 	} finally {
 		levelBuffer.destroy();
 		results.destroy();

@@ -1,9 +1,13 @@
+import { smoothstep } from '@gs/shared/easing.ts';
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { getSpatialHalfExtent } from '@gs/shared/spatial-coordinate.ts';
 import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import { beginOutputPass } from '../../multipass.ts';
 import definition from './_def_.ts';
-import { generatePoolroomsLevel, PROBES_PER_ROOM, samplePoolroomsCameraPath } from './level.ts';
+import {
+	BRIDGE_ALONG_X, BRIDGE_ALONG_Z, DOOR_NEGATIVE_X, DOOR_POSITIVE_X, DOOR_POSITIVE_Z,
+	generatePoolroomsLevel, GRID_SIZE, PROBES_PER_ROOM, samplePoolroomsCameraPath,
+} from './level.ts';
 import code, { structs, uniforms } from './poolrooms.shader.ts?shader';
 
 const CAMERA_HEIGHT = 0.155;
@@ -11,10 +15,53 @@ const LOOK_AHEAD = 0.27;
 const CAMERA_PITCH = -0.18;
 const WAVE_PERIOD = 32;
 
+function cameraView(level: ReturnType<typeof generatePoolroomsLevel>, distance: number) {
+	const [x, z] = samplePoolroomsCameraPath(level.cameraPath, distance);
+	const [targetX, targetZ] = samplePoolroomsCameraPath(level.cameraPath, distance + LOOK_AHEAD);
+	const horizontalLength = Math.hypot(targetX - x, targetZ - z);
+	let forwardX = (targetX - x) / horizontalLength;
+	let forwardZ = (targetZ - z) / horizontalLength;
+	let pitch = CAMERA_PITCH;
+	const cellX = Math.floor(x);
+	const cellZ = Math.floor(z);
+	const room = level.rooms[cellX + cellZ * GRID_SIZE];
+	const localX = x - cellX - 0.5;
+	const localZ = z - cellZ - 0.5;
+	// 区画の端で視線を通路の向きに戻し、部屋へ出入りするところに回転の跳ねが出ないようにする。
+	const lookWeight = smoothstep(Math.min(1, Math.max(0, (0.48 - Math.max(Math.abs(localX), Math.abs(localZ))) / 0.40)));
+	if (lookWeight > 0 && (room.kind === BRIDGE_ALONG_X || room.kind === BRIDGE_ALONG_Z)) {
+		const bridgeAlongX = room.kind === BRIDGE_ALONG_X;
+		const towardOpening = Math.sign(room.openingCenter[bridgeAlongX ? 1 : 0] - room.bridgeCenter);
+		const lateral = bridgeAlongX ? forwardZ : forwardX;
+		const glance = 1.46 * lookWeight * (1 - Math.abs(lateral)) * towardOpening;
+		forwardX += bridgeAlongX ? 0 : glance;
+		forwardZ += bridgeAlongX ? glance : 0;
+		pitch -= 0.13 * lookWeight;
+	} else if (lookWeight > 0 && room.openingWall !== 0) {
+		const wallOnX = (room.openingWall & (DOOR_POSITIVE_X | DOOR_NEGATIVE_X)) !== 0;
+		const wallSign = (room.openingWall & (DOOR_POSITIVE_X | DOOR_POSITIVE_Z)) !== 0 ? 1 : -1;
+		const offsetX = (wallOnX ? wallSign * room.halfExtent[0] : room.openingCenter[0]) - localX;
+		const offsetZ = (wallOnX ? room.openingCenter[0] : wallSign * room.halfExtent[1]) - localZ;
+		const toWindowLength = Math.hypot(offsetX, offsetZ);
+		const towardWindowX = offsetX / Math.max(toWindowLength, 0.001);
+		const towardWindowZ = offsetZ / Math.max(toWindowLength, 0.001);
+		// 出口へ曲がって窓が背後に回ったら正面へ戻す。浅い仰角で窓枠と水面を同じ画角に収める。
+		const alignment = forwardX * towardWindowX + forwardZ * towardWindowZ;
+		const weight = 0.86 * lookWeight * smoothstep(Math.min(1, Math.max(0, (alignment + 0.72) / 0.47)));
+		forwardX += (towardWindowX - forwardX) * weight;
+		forwardZ += (towardWindowZ - forwardZ) * weight;
+		const windowPitch = Math.min(0.23, (room.openingCenter[1] - CAMERA_HEIGHT - 0.135) / Math.max(toWindowLength, 0.18));
+		pitch += (windowPitch - pitch) * weight;
+	}
+	const forwardLength = Math.hypot(forwardX, forwardZ);
+	return { x, z, forwardX: forwardX / forwardLength, forwardZ: forwardZ / forwardLength, pitch };
+}
+
 const implementation: NativeEffectImplementation<typeof definition.paramDefs, never, typeof definition.staticSettingDefs> = {
 	async init({ device, resolution, defaultVertexShaderModule, inputs, resources, outputTextures, signal }) {
 		const output = outputTextures.get('output')!;
-		const { rooms, cameraPath } = generatePoolroomsLevel(resources.seed);
+		const level = generatePoolroomsLevel(resources.seed);
+		const { rooms, cameraPath } = level;
 		const speed = Math.min(1.5, Math.max(0, resources.cameraSpeed));
 		const [horizontalExtent, verticalExtent] = getSpatialHalfExtent(resolution);
 		const longSide = Math.max(resolution.width, resolution.height);
@@ -72,13 +119,9 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 			},
 			render({ commandEncoder, time }) {
 				const distance = speed > 0 ? (time % (cameraPath.length / speed)) * speed : 0;
-				const [x, z] = samplePoolroomsCameraPath(cameraPath, distance);
-				const [targetX, targetZ] = samplePoolroomsCameraPath(cameraPath, distance + LOOK_AHEAD);
-				const horizontalLength = Math.hypot(targetX - x, targetZ - z);
-				const forwardX = (targetX - x) / horizontalLength;
-				const forwardZ = (targetZ - z) / horizontalLength;
-				const pitchNormalization = 1 / Math.hypot(1, CAMERA_PITCH);
-				const pitchY = CAMERA_PITCH * pitchNormalization;
+				const { x, z, forwardX, forwardZ, pitch } = cameraView(level, distance);
+				const pitchNormalization = 1 / Math.hypot(1, pitch);
+				const pitchY = pitch * pitchNormalization;
 
 				const fieldOfView = Math.min(0.39, Math.max(0.05, inputs.fieldOfView.value));
 				const viewDiameter = 2 * Math.tan(Math.PI * fieldOfView);
