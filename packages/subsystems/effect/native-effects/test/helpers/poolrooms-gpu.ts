@@ -109,6 +109,23 @@ export async function run() {
 		assert(firstGain > 0.015, 'the flashlight illuminates the center independently of skylights: ' + firstGain);
 		assert(Math.abs(firstGain - secondGain) < 0.001, 'flashlight intensity scales the beam: ' + secondGain);
 		assert(highFlashlight[edgeGreen] === unlit[edgeGreen], 'a surface outside the cone stays dark');
+
+		// Seed 0で正面に乾いたタイルが見える時刻を使い、反射の中心と周辺の光量変化を比較する。
+		const tileTime = 53.75;
+		const flashlightOnly = { lightIntensity: 0, flashlightIntensity: 1.6 };
+		const smallSource = await render(tileTime, flashlightOnly);
+		const largeSource = await render(tileTime, { ...flashlightOnly, flashlightSourceSize: 1 });
+		let brighterCorePixels = 0;
+		let darkerEdgePixels = 0;
+		for (let index = 1; index < smallSource.length; index += 4) {
+			const difference = smallSource[index] - largeSource[index];
+			if (difference > 0.04) brighterCorePixels++;
+			if (difference < -0.008) darkerEdgePixels++;
+		}
+		assert(brighterCorePixels > 30 && darkerEdgePixels > 30, 'a small flashlight source concentrates its reflection');
+		const matteSmallSource = await render(tileTime, { ...flashlightOnly, tileGloss: 0, flashlightSourceSize: 0 });
+		const matteLargeSource = await render(tileTime, { ...flashlightOnly, tileGloss: 0, flashlightSourceSize: 1 });
+		assert(changed(matteSmallSource, matteLargeSource, 0) === 0, 'flashlight source size preserves diffuse illumination');
 		assert(errors.length === 0, errors.join('\n'));
 	} finally {
 		for (const dispose of disposers) dispose();

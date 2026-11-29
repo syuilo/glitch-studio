@@ -71,6 +71,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 					wavePhase: (time % WAVE_PERIOD) * (2 * Math.PI / WAVE_PERIOD),
 					lightIntensity: Math.min(3, Math.max(0, inputs.lightIntensity.value)),
 					flashlightIntensity: Math.min(4, Math.max(0, inputs.flashlightIntensity.value)),
+					flashlightSourceSize: Math.min(1, Math.max(0, inputs.flashlightSourceSize.value)),
 					tileGloss: Math.min(1, Math.max(0, inputs.tileGloss.value)),
 					causticsStrength: Math.min(3, Math.max(0, inputs.causticsStrength.value)),
 				});

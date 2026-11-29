@@ -7,6 +7,7 @@
 - **Field of View (Long Side)** は描画領域の長辺の画角。1 turnは1周。
 - **Light Intensity** は天窓からの直射光、間接光、空気中に見える光の筋の強さ。
 - **Flashlight Intensity** はカメラの前方を照らすライトの強さ。既定値の0で消灯する。
+- **Flashlight Source Size** は反射に映る光源の見かけの大きさ（0〜1、既定値0.16）。値を小さくすると、タイルや水面のハイライトが狭く明るくなる。
 - **Tile Gloss** はタイルの釉薬に映る光沢の強さ。目地にはマットな質感を持たせる。
 - **Caustics Strength** は水底や壁、天井に映るコースティクスの強さ。
 

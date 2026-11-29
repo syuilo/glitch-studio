@@ -9,6 +9,7 @@ struct Frame {
 	causticsStrength: f32,
 	tileGloss: f32,
 	flashlightIntensity: f32,
+	flashlightSourceSize: f32,
 };
 
 struct Room {
@@ -289,6 +290,14 @@ fn flashlightAt(position: vec3f, visibleFromCamera: bool) -> f32 {
 	return frame.flashlightIntensity * cone / (1.0 + 4.0 * distanceSquared);
 }
 
+fn flashlightHighlight(cosine: f32, surfaceSpread: f32) -> f32 {
+	// 光源の見かけの広がりに、材質の粗さと1画素分の角度を加えてハイライトの幅を決める。
+	// 幅に応じてピークを補正し、光源を小さくしたときに反射光が狭い範囲へ集まるようにする。
+	let spread = vec3f(surfaceSpread, 0.18 * frame.flashlightSourceSize, 0.58 * frame.pixelAngle);
+	let exponent = 1.0 / dot(spread, spread);
+	return 0.0036 * (exponent + 2.0) * pow(clamp(cosine, 0.0, 1.0), exponent);
+}
+
 fn tileSpecular(room: Room, local: vec3f, direction: vec3f, normal: vec3f, glaze: f32, ambient: f32) -> vec3f {
 	if (glaze == 0.0 || frame.tileGloss == 0.0) { return vec3f(0.0); }
 	let reflected = reflect(direction, normal);
@@ -330,7 +339,8 @@ fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, vi
 		let diffuse = max(0.0, dot(normal, toCamera));
 		let halfVector = toCamera - direction;
 		let halfNormal = halfVector * inverseSqrt(max(dot(halfVector, halfVector), 1e-12));
-		let gloss = 0.22 * material.glaze * frame.tileGloss * pow(max(0.0, dot(material.glazeNormal, halfNormal)), 72.0);
+		let surfaceSpread = mix(0.108, 0.052, frame.tileGloss);
+		let gloss = material.glaze * frame.tileGloss * flashlightHighlight(dot(material.glazeNormal, halfNormal), surfaceSpread);
 		radiance += FLASHLIGHT_COLOR * (flashlight * (material.albedo * diffuse + gloss));
 	}
 	return radiance;
@@ -445,8 +455,8 @@ fn shadeWater(position: vec3f, direction: vec3f, viewDistance: f32, hit: Hit) ->
 		}
 	}
 	let fresnel = 0.021 + 0.979 * pow(1.0 - clamp(dot(-direction, normal), 0.0, 1.0), 5.0);
-	let glint = flashlight * pow(max(0.0, dot(-direction, normal)), 100.0);
-	return mix(floorColor, reflectedColor, fresnel) + 0.32 * FLASHLIGHT_COLOR * glint;
+	let glint = 0.55 * flashlight * flashlightHighlight(dot(-direction, normal), 0.076);
+	return mix(floorColor, reflectedColor, fresnel) + FLASHLIGHT_COLOR * glint;
 }
 
 @fragment

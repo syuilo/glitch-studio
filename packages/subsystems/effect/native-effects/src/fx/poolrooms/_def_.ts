@@ -31,6 +31,11 @@ export default defineNativeEffect({
 			ui: { label: 'Flashlight Intensity', control: { controlType: 'range', min: 0, max: 4, step: 0.01 } },
 			defaultValue: 0,
 		},
+		flashlightSourceSize: {
+			dataType: { kind: 'scalar' },
+			ui: { label: 'Flashlight Source Size', control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
+			defaultValue: 0,
+		},
 		tileGloss: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Tile Gloss', control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
