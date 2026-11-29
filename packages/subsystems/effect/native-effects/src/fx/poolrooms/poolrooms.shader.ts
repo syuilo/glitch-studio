@@ -1,5 +1,6 @@
 import code from './poolrooms.wgsl?raw';
 import daylight from './daylight.wgsl?raw';
+import reflectedCaustics from './reflected-caustics.wgsl?raw';
 import indirectLight from './indirect-light.wgsl?raw';
 import {
 	BRIDGE_ALONG_X, BRIDGE_ALONG_Z, COLUMN_HALL, COLUMN_SPACING,
@@ -20,5 +21,6 @@ export default [
 	'const BRIDGE_ALONG_Z = ' + BRIDGE_ALONG_Z + 'u;',
 	code,
 	daylight,
+	reflectedCaustics,
 	indirectLight,
 ].join('\n');

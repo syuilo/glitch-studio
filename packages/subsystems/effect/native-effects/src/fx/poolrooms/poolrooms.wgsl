@@ -47,6 +47,8 @@ const POOL_FLOOR = -0.118;
 const WATER_HEIGHT = -0.014;
 const TUNNEL_FLOOR = -0.49;
 const BRIDGE_HALF_WIDTH = 0.114;
+const COLUMN_MIN_INDEX = -3;
+const COLUMN_MAX_INDEX = 2;
 const DAYLIGHT = vec3f(1.0, 0.96, 0.83);
 const FLASHLIGHT_COLOR = vec3f(0.90, 0.96, 1.0);
 const DISTANT_COLOR = vec3f(0.0025, 0.005, 0.006);
@@ -141,6 +143,10 @@ fn bridgeDistance(room: Room, position: vec3f) -> f32 {
 	return min(deck, rail);
 }
 
+fn columnHallPosition(index: vec2f) -> vec2f {
+	return (index + 0.5) * COLUMN_SPACING;
+}
+
 fn solidClearance(room: Room, position: vec3f) -> f32 {
 	// 空洞の合成は空洞内を正に揃えて max を取る。得られる歩幅は実際の固体までの距離を越えない。
 	let roomPosition = position.xz - room.centerOffset;
@@ -171,8 +177,8 @@ fn solidClearance(room: Room, position: vec3f) -> f32 {
 		var pillarOffset = nearestPillar;
 		if (room.kind == COLUMN_HALL) {
 			// 最寄りの1本で柱列全体との距離を求める。半間ずらすことで柱の列とカメラの経路が重ならない。
-			let column = clamp(round(roomPosition / COLUMN_SPACING - 0.5) + 0.5, vec2f(-2.5), vec2f(2.5));
-			pillarOffset = roomPosition - column * COLUMN_SPACING;
+			let column = clamp(floor(roomPosition / COLUMN_SPACING), vec2f(f32(COLUMN_MIN_INDEX)), vec2f(f32(COLUMN_MAX_INDEX)));
+			pillarOffset = roomPosition - columnHallPosition(column);
 		}
 		clearance = min(clearance, length(pillarOffset) - room.pillarRadius);
 	}
@@ -347,13 +353,23 @@ fn solidSurface(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, 
 	return SolidSurface(radiance, indirect, normal, material.glazeNormal, glaze);
 }
 
-fn waterNormal(position: vec2f) -> vec3f {
-	let first = dot(position, vec2f(61.0, 18.0)) + 9.0 * frame.wavePhase;
-	let second = dot(position, vec2f(-22.0, 88.0)) - 13.0 * frame.wavePhase;
-	let third = dot(position, vec2f(97.0, -59.0)) + 17.0 * frame.wavePhase;
-	let slope = vec2f(0.071, 0.021) * cos(first) + vec2f(-0.014, 0.056) * cos(second)
-		+ vec2f(0.033, -0.020) * cos(third);
+const WATER_WAVE_NUMBER_X = vec3f(61.0, -22.0, 97.0);
+const WATER_WAVE_NUMBER_Z = vec3f(18.0, 88.0, -59.0);
+const WATER_SLOPE_X = vec3f(0.071, -0.014, 0.033);
+const WATER_SLOPE_Z = vec3f(0.021, 0.056, -0.020);
+
+fn waterWavePhases(position: vec2f) -> vec3f {
+	return position.x * WATER_WAVE_NUMBER_X + position.y * WATER_WAVE_NUMBER_Z + frame.wavePhase * vec3f(9.0, -13.0, 17.0);
+}
+
+fn waterNormalFromPhases(phases: vec3f) -> vec3f {
+	let waves = cos(phases);
+	let slope = vec2f(dot(waves, WATER_SLOPE_X), dot(waves, WATER_SLOPE_Z));
 	return normalize(vec3f(-slope.x, 1.0, -slope.y));
+}
+
+fn waterNormal(position: vec2f) -> vec3f {
+	return waterNormalFromPhases(waterWavePhases(position));
 }
 
 fn cellJitter(cell: vec2i) -> vec2f {
@@ -365,7 +381,7 @@ fn cellJitter(cell: vec2i) -> vec2f {
 }
 
 fn causticPattern(surfacePosition: vec2f, footprint: f32) -> f32 {
-	// ワールド座標に固定した網目を水面と同じ波で歪ませて、床と壁の間を連続させる。
+	// 水底へ届く集光模様をワールド座標に固定し、水面と同じ波で歪ませる。
 	let warped = surfacePosition * 35.0 + 3.4 * waterNormal(surfacePosition).xz;
 	let cell = vec2i(floor(warped));
 	let fraction = fract(warped);
@@ -382,34 +398,6 @@ fn causticPattern(surfacePosition: vec2f, footprint: f32) -> f32 {
 	}
 	let sharpness = clamp(footprint * 16.0, 0.025, 0.21);
 	return (1.0 - smoothstep(0.025, 0.105 + sharpness, second - nearest)) * (1.0 - 2.0 * sharpness);
-}
-
-fn reflectedWaterCaustics(room: Room, local: vec3f, center: vec2f, normal: vec3f, footprint: f32) -> f32 {
-	if (!hasWater(room) || room.openingStrength == 0.0 || frame.lightIntensity == 0.0 || frame.causticsStrength == 0.0
-		|| local.y <= 0.0 || local.y > room.ceiling || rectangleClearance(local.xz - room.centerOffset, room.halfExtent) < -EPSILON) {
-		return 0.0;
-	}
-	// 採光口を水面の下に鏡映し、受光点と鏡像を結ぶ線から水面上の反射点を求める。
-	// 水面から縁の高さまでを通れる場所に限ると、模様が乾いた床やプールの縁を貫いて現れない。
-	let opening = daylightOpening(room);
-	let apertureCenter = opening.center + opening.outward * (0.5 * OPENING_DEPTH);
-	let openingImage = vec3f(apertureCenter.x, 2.0 * WATER_HEIGHT - apertureCenter.y, apertureCenter.z);
-	let reflectedPath = openingImage - local;
-	let fraction = (WATER_HEIGHT - local.y) / reflectedPath.y;
-	let waterPosition = local.xz + fraction * reflectedPath.xz;
-	let atRimHeight = local.xz - (local.y / reflectedPath.y) * reflectedPath.xz;
-	let poolMargin = min(waterClearance(room, waterPosition), waterClearance(room, atRimHeight));
-	if (poolMargin <= 0.0) { return 0.0; }
-	let receiver = max(0.0, dot(normalize(reflectedPath), normal));
-	if (receiver <= 0.0) { return 0.0; }
-	let toOpening = openingCoordinates(opening, vec3f(reflectedPath.x, -reflectedPath.y, reflectedPath.z));
-	if (toOpening.z <= EPSILON) { return 0.0; }
-	let entry = vec3f(waterPosition.x, WATER_HEIGHT, waterPosition.y);
-	let aperture = openingMargin(openingCoordinates(opening, entry - opening.center), opening.halfExtent, toOpening.xy / toOpening.z);
-	if (aperture <= 0.0) { return 0.0; }
-	let pattern = causticPattern(center + waterPosition, footprint * (1.0 - fraction) + 0.002 * local.y);
-	let falloff = exp(-1.25 * local.y) * smoothstep(0.0, 0.018, poolMargin) * smoothstep(0.0, 0.018, aperture);
-	return 0.52 * room.openingStrength * frame.lightIntensity * frame.causticsStrength * receiver * pattern * falloff;
 }
 
 struct WaterSurface {

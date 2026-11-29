@@ -98,13 +98,26 @@ fn verifyGeometry() {
 		unitDaylight(window, sunlitWater, UP, windowCell),
 		unitDaylight(window, sunlitWater + vec3f(0.0, 0.27, 0.0), UP, windowCell),
 		sampleProbePath(windowView, aperture.outward, 0u).g);
+
+	// 同じ柱を挟んで、採光口側を遮る場合と受光面側を遮る場合の両方を作る。
+	let hallRoom = level.rooms[${columnIndex}];
+	let waterInRow = vec3f(colonnade.x, WATER_HEIGHT, row.z);
+	let nearColumn = vec3f(colonnade.x - 0.047, 0.25, row.z);
+	let beyondColumn = vec3f(colonnade.x - COLUMN_SPACING, 0.25, row.z);
+	let throughColumn = beyondColumn - waterInRow;
+	let waterAtRim = vec3f(colonnade.x + hallRoom.poolHalfExtent.x - 0.012, WATER_HEIGHT, colonnade.z);
+	let acrossRim = waterAtRim + vec3f(0.047, 0.017, 0.0);
+	samples[5] = vec4f(f32(reflectedPathClear(hallRoom, colonnade.xz, nearColumn, waterInRow, UP, 0.41)),
+		f32(reflectedPathClear(hallRoom, colonnade.xz, beyondColumn, waterInRow, UP, 0.41)),
+		f32(reflectedPathClear(hallRoom, colonnade.xz, nearColumn, waterInRow, normalize(throughColumn), length(throughColumn))),
+		f32(reflectedPathClear(hallRoom, colonnade.xz, acrossRim, waterAtRim, UP, 0.41)));
 }
 ` });
 	const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'verifyGeometry' } });
 	const values = createShaderBuffer(uniforms.level);
 	values.set({ rooms });
 	const levelBuffer = device.createBuffer({ size: values.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-	const size = 5 * 16;
+	const size = 6 * 16;
 	const results = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
 	const readback = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 	try {
@@ -125,7 +138,7 @@ fn verifyGeometry() {
 		const [
 			hallHit, hallDistance, waterHit, waterCell, waterLevel, bottomHit, bottomLevel, crossingDistance,
 			firstColumn, nextColumn, hallWaterLevel, underwaterDistance, deckHeight, railHeight, tunnelHeight, farEnd,
-			windowDepth, sunlitPool, shadedPool, bakedWindow,
+			windowDepth, sunlitPool, shadedPool, bakedWindow, clearCaustic, blockedReceiver, blockedSource, blockedRim,
 		] = new Float32Array(readback.getMappedRange());
 		readback.unmap();
 		assert(hallHit === 1 && Math.abs(hallDistance - hallLength) < 0.004, 'the tall room is open across the cell boundary');
@@ -141,6 +154,8 @@ fn verifyGeometry() {
 		assert(tunnelLength > 2 && Math.abs(farEnd - tunnelLength) < 0.004, 'the tunnel extends below the bridge across multiple cells');
 		assert(Math.abs(windowDepth - 0.29) < 0.004 && sunlitPool > 1.0 && shadedPool === 0 && bakedWindow > 3.0,
 			'the side window sends direct light into the pool and feeds the indirect light bake');
+		assert(clearCaustic === 1 && blockedReceiver === 0 && blockedSource === 0 && blockedRim === 0,
+			'an obstructed light path casts a caustic shadow on either side of the reflection');
 	} finally {
 		levelBuffer.destroy();
 		results.destroy();
@@ -251,8 +266,6 @@ export async function run() {
 		const withoutCaustics = await render(0, { causticsStrength: 0 });
 		const thirdOfFrame = 24 * 112 * 4;
 		assert(changed(initial.subarray(2 * thirdOfFrame), withoutCaustics.subarray(2 * thirdOfFrame), 0.04) > 35, 'transmitted caustics illuminate the pool');
-		// 上3分の1は視点より上を向くレイなので、水面や水中の描画の変化で合格することがない。
-		assert(changed(initial.subarray(0, thirdOfFrame), withoutCaustics.subarray(0, thirdOfFrame), 0.025) > 40, 'reflected caustics illuminate surfaces above water');
 		assert(changed(later, await render(9.75, { tileGloss: 0 }), 0.015) > 350, 'the glaze visibly reflects room geometry');
 		// 同じ場面で、9.75秒のプールに明るい室内の形が映る画素を検査する。
 		const reflectedRoomOnWater = await render(9.75, { tileGloss: 0, causticsStrength: 0 });
@@ -282,6 +295,16 @@ export async function run() {
 		assert(changed(initial, await interrupted(0), 0) === 0, 'an unsubmitted bake is rebuilt before drawing');
 		const frozenCamera = await createRenderer(72, 112, 0, 0);
 		assert(changed(await frozenCamera(0), await frozenCamera(2.5), 0.02) > 30, 'the water moves with a fixed camera in portrait');
+
+		// 縦長で見える天井と上部の壁を切り出し、釉薬の映り込みを止めて水面から届く模様だけを調べる。
+		const upperTiles = (pixels: Float32Array) => pixels.subarray(0, 37 * 72 * 4);
+		const reflectedCaustics = upperTiles(await frozenCamera(0, { tileGloss: 0 }));
+		const movingCaustics = upperTiles(await frozenCamera(0.45, { tileGloss: 0 }));
+		const noReflection = { tileGloss: 0, causticsStrength: 0 };
+		const matteTiles = upperTiles(await frozenCamera(0, noReflection));
+		assert(changed(reflectedCaustics, matteTiles, 0.012) > 15, 'reflected caustics illuminate the upper walls and ceiling');
+		assert(changed(reflectedCaustics, movingCaustics, 0.012) > 15, 'reflected caustics move with the wave phase');
+		assert(changed(matteTiles, upperTiles(await frozenCamera(0.45, noReflection)), 0) === 0, 'upper tiles are static with the caustics disabled');
 
 		const darkCorridor = await render(15);
 		const sumGreen = (image: Float32Array) => image.reduce((sum, value, index) => index % 4 === 1 ? sum + value : sum, 0);
