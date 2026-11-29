@@ -44,6 +44,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		};
 		const stepsPerSecond = simulationStepsPerSecond[resources.simulationRate];
 		const maxStepsPerRender = Math.round(MAX_CATCH_UP_SECONDS * stepsPerSecond);
+		const closedBoundary = resources.boundaryMode === 'Closed';
 
 		const advectionValues = createShaderBuffer(advectionUniforms.step);
 		const advectionBytes = new Uint8Array(advectionValues.arrayBuffer);
@@ -87,7 +88,11 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 						module: simulationModule,
 						entryPoint: 'advect',
 						targets,
-						constants: { ...constants, STEP_DURATION_SCALE: REFERENCE_STEPS_PER_SECOND / stepsPerSecond },
+						constants: {
+							...constants,
+							STEP_DURATION_SCALE: REFERENCE_STEPS_PER_SECOND / stepsPerSecond,
+							CLOSED_BOUNDARY: Number(closedBoundary),
+						},
 					},
 				}),
 				device.createRenderPipelineAsync({
@@ -104,7 +109,8 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 			const lightingBuffer = device.createBuffer({ size: lightingValues.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 			ownedResources.push(lightingBuffer);
 
-			const sampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', minFilter: 'linear', magFilter: 'linear' });
+			const addressMode = closedBoundary ? 'clamp-to-edge' : 'repeat';
+			const sampler = device.createSampler({ addressModeU: addressMode, addressModeV: addressMode, minFilter: 'linear', magFilter: 'linear' });
 			const stateViews = Array.from({ length: 2 }, () => {
 				const texture = device.createTexture({
 					size: simulationResolution,

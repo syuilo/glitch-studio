@@ -29,6 +29,7 @@ override SPATIAL_WIDTH: f32;
 override SPATIAL_HEIGHT: f32;
 override REFERENCE_CELL_SIZE: f32;
 override STEP_DURATION_SCALE: f32;
+override CLOSED_BOUNDARY: bool;
 
 const DIRECTION_COUNT = 5u;
 const SCALE_COUNT = 8u;
@@ -121,6 +122,13 @@ fn advect(@location(0) position: vec2f) -> @location(0) vec4f {
 		sourceUv -= pointer.displacement * uvPerSpatialUnit;
 		// 全体注入で残った色に対し、軌跡の範囲でさらに同じ入力を混ぜる。
 		injectionWeight += (1.0 - injectionWeight) * pointer.injectionWeight;
+	}
+	if (CLOSED_BOUNDARY) {
+		// 外周セルの中心を壁として扱い、ポインターの変位も含めて各壁の法線方向だけを制限する。
+		// 変位の両方向を抑えることで、最外周の色は境界に沿って移動する。
+		let firstCellCenter = vec2f(0.5) / vec2f(textureDimensions(previousState));
+		let distanceToWall = max(vec2f(0), min(uv - firstCellCenter, vec2f(1) - firstCellCenter - uv));
+		sourceUv = uv + clamp(sourceUv - uv, -distanceToWall, distanceToWall);
 	}
 	let color = textureSampleLevel(previousState, stateSampler, sourceUv, 0);
 	// 中心付近に色の流れを持続させる弱い駆動を足す。等方座標を使い、縦横比で駆動の形が伸びないようにする。

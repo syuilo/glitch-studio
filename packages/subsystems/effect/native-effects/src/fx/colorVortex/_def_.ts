@@ -21,6 +21,11 @@ export default defineNativeEffect({
 			ui: { label: 'Simulation Rate' },
 			defaultValue: '60 Hz',
 		},
+		boundaryMode: {
+			dataType: { kind: 'enum', options: ['Repeat', 'Closed'] },
+			ui: { label: 'Boundary Mode' },
+			defaultValue: 'Repeat',
+		},
 	},
 	paramDefs: {
 		input: {

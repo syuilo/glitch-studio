@@ -327,6 +327,34 @@ export async function run() {
 		check(Math.abs(alphaAt(combinedInjection, 16, 7) - (localAlpha + (0.75 - localAlpha) * globalBlend)) < 0.003,
 			'pointer and global injection blend independently toward the same input');
 
+		const boundaryParams = { input: pointerParams.input, stirring: 0, gloss: 0, pointerStrength: 1 };
+		const repeatFlow = await place(boundaryParams, pointerSettings, '128×64');
+		const closedFlow = await place(boundaryParams, { ...pointerSettings, boundaryMode: 'Closed' }, '128×64');
+
+		async function moveAtBoundary(flow: Awaited<ReturnType<typeof place>>, start: readonly [number, number], end: readonly [number, number]) {
+			flow.reset();
+			const initial = await flow.render(0, 0);
+			const moved = await flow.render(stepSeconds, stepMilliseconds, [{ start, end, startTime: 0, endTime: stepSeconds / 2 }]);
+			return { initial, moved };
+		}
+
+		// 左端から右へ引くと、周期境界では右端の濃いalphaが左へ回り込む。閉じた壁では左側の色を保つ。
+		const repeatWrap = await moveAtBoundary(repeatFlow, [-0.49, 0], [-0.30, 0]);
+		const closedWrap = await moveAtBoundary(closedFlow, [-0.49, 0], [-0.30, 0]);
+		check(alphaAt(repeatWrap.moved, 0, 7) > 0.65, 'default boundary wraps color from the opposite side');
+		check(alphaAt(closedWrap.moved, 0, 7) < 0.30, 'closed boundary blocks wraparound');
+
+		// 左端に向かう引き寄せでは参照先が領域内にある場合も、壁に垂直な変位を抑える必要がある。
+		const repeatNormal = await moveAtBoundary(repeatFlow, [-0.30, 0], [-0.49, 0]);
+		const closedNormal = await moveAtBoundary(closedFlow, [-0.30, 0], [-0.49, 0]);
+		check(alphaAt(repeatNormal.moved, 0, 7) - alphaAt(repeatNormal.initial, 0, 7) > 0.018,
+			'default boundary permits normal motion at the edge');
+		check(Math.abs(alphaAt(closedNormal.moved, 0, 7) - alphaAt(closedNormal.initial, 0, 7)) < 0.012,
+			'closed boundary also limits normal motion whose source is inside the canvas');
+
+		const alongWall = await moveAtBoundary(closedFlow, [-0.25, 0.24], [0.25, 0.24]);
+		check(alphaAt(alongWall.initial, 16, 0) - alphaAt(alongWall.moved, 16, 0) > 0.018, 'closed boundary preserves flow along the wall');
+
 		const error = await device.popErrorScope();
 		if (error != null) throw new Error(error.message);
 	} finally {
