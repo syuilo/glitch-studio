@@ -28,7 +28,7 @@ function maxDifference(left: Float16Array, right: Float16Array, onlyAlpha = fals
 
 async function createColorVortex(gpu: EffectGpuContext, params: Record<string, unknown>, staticSettings: ColorVortexSettings) {
 	const { device } = gpu;
-	const useTiling = staticSettings.simulationQuality === 'Very High';
+	const useTiling = staticSettings.simulationQuality === 'Ultra';
 	const effect = await createEffectInstance({
 		effectSource: { type: 'nativeEffect', id: 'colorVortex' },
 		definitions: { getNativeEffect: () => definition, getNodesEffect: () => null, getCustomShaderEffect: () => null },
@@ -56,7 +56,7 @@ async function createColorVortex(gpu: EffectGpuContext, params: Record<string, u
 				await effect.renderTiled(frame, undefined, progress => {
 					maximumTileCount = Math.max(maximumTileCount, progress?.totalTiles ?? 0);
 				}, copyOutput);
-				check(maximumTileCount > 1, 'very high quality uses multiple tiles');
+				check(maximumTileCount > 1, 'ultra quality uses multiple tiles');
 			} else {
 				const encoder = device.createCommandEncoder();
 				effect.render(frame, encoder);
@@ -163,13 +163,14 @@ export async function run() {
 		check(maxDifference(fadedHdr, hdr.map(channel => channel * 0.5)) < 0.008, 'transparent uniform injection preserves premultiplied signed RGB');
 		await place({}, { simulationQuality: 'Low' }, '256×128');
 		await place({}, { simulationQuality: 'High' }, '1024×512');
+		await place({}, { simulationQuality: 'Very High' }, '2048×1024');
 
 		const coloredInput = makeInput(false);
 		const neutralInput = makeInput(true);
-		const veryHigh = await place({ input: coloredInput, stirring: 0 }, { simulationQuality: 'Very High', simulationRate: '30 Hz' }, '2048×1024');
-		const veryHighInitial = await veryHigh.render(0, 0);
-		const veryHighAdvanced = await veryHigh.render(2 * stepSeconds, 2 * stepMilliseconds);
-		check(maxDifference(veryHighAdvanced, veryHighInitial, true) > 0.005, 'very high quality advects alpha in a tiled step');
+		const ultra = await place({ input: coloredInput, stirring: 0 }, { simulationQuality: 'Ultra', simulationRate: '30 Hz' }, '4096×2048');
+		const ultraInitial = await ultra.render(0, 0);
+		const ultraAdvanced = await ultra.render(2 * stepSeconds, 2 * stepMilliseconds);
+		check(maxDifference(ultraAdvanced, ultraInitial, true) > 0.005, 'ultra quality advects alpha in a tiled step');
 
 		const batchedParams = { input: coloredInput, speed: 1, stirring: 0, gloss: 0 };
 		const batched = await place(batchedParams, { simulationQuality: 'Very Low' }, '128×64');

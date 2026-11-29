@@ -12,7 +12,7 @@ export default defineNativeEffect({
 	thumbnail: { mode: 'none' },
 	staticSettingDefs: {
 		simulationQuality: {
-			dataType: { kind: 'enum', options: ['Very Low', 'Low', 'Standard', 'High', 'Very High'] },
+			dataType: { kind: 'enum', options: ['Very Low', 'Low', 'Standard', 'High', 'Very High', 'Ultra'] },
 			ui: { label: 'Simulation Quality' },
 			defaultValue: 'Standard',
 		},

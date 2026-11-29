@@ -19,6 +19,7 @@ const simulationLongSideCells: Record<SimulationQuality, number> = {
 	Standard: 512,
 	High: 1024,
 	'Very High': 2048,
+	Ultra: 4096,
 };
 const REFERENCE_CELL_SIZE = 1 / 512;
 const REFERENCE_STEPS_PER_SECOND = 60;
