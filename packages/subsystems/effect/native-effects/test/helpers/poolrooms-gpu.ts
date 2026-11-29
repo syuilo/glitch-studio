@@ -21,6 +21,27 @@ export async function run() {
 	const errors: string[] = [];
 	device.addEventListener('uncapturederror', event => errors.push(event.error.message));
 
+	let lightingBakes = 0;
+	let discardNextFrame = false;
+	const createCommandEncoder = device.createCommandEncoder.bind(device);
+	device.createCommandEncoder = descriptor => {
+		const encoder = createCommandEncoder(descriptor);
+		const beginComputePass = encoder.beginComputePass.bind(encoder);
+		encoder.beginComputePass = options => {
+			lightingBakes++;
+			return beginComputePass(options);
+		};
+		const beginRenderPass = encoder.beginRenderPass.bind(encoder);
+		encoder.beginRenderPass = options => {
+			if (discardNextFrame) {
+				discardNextFrame = false;
+				throw new Error('Discard test frame');
+			}
+			return beginRenderPass(options);
+		};
+		return encoder;
+	};
+
 	async function createRenderer(width: number, height: number, seed = 0, cameraSpeed = definition.staticSettingDefs.cameraSpeed.defaultValue, tileSize?: number) {
 		const resolution = { width, height };
 		let params: Partial<Parameters> = {};
@@ -77,20 +98,33 @@ export async function run() {
 	try {
 		const render = await createRenderer(112, 72);
 		const initial = await render(0);
+		assert(lightingBakes === 1, 'the initial frame bakes skylight once');
 		const later = await render(9.75);
 		const earlier = await render(-2.25);
 		assert(changed(initial, later, 0.04) > 1500 && changed(initial, earlier, 0.04) > 1500, 'the camera moves through the level');
 		assert(changed(initial, await render(0), 0) === 0, 'seek back to exactly the same frame');
+		const litShadow = await render(4, { tileGloss: 0, causticsStrength: 0 });
+		const unlitShadow = await render(4, { tileGloss: 0, causticsStrength: 0, lightIntensity: 0 });
+		// Seed 0の4秒で、光の筋と直射光の外にあるタイルへ間接光が届く。
+		const shadowedTileGreen = (45 * 112 + 88) * 4 + 1;
+		assert(litShadow[shadowedTileGreen] - unlitShadow[shadowedTileGreen] > 0.07, 'baked skylight reaches a shadowed tile');
+		assert(lightingBakes === 1, 'seeking and changing light intensity reuse the baked lighting');
 		const otherSeed = await createRenderer(112, 72, 19);
 		assert(changed(initial, await otherSeed(0), 0.04) > 850, 'seed changes the level and view');
+		assert(lightingBakes === 2, 'a different seed bakes a new level');
 		const withoutCaustics = await render(0, { causticsStrength: 0 });
 		const thirdOfFrame = 24 * 112 * 4;
 		assert(changed(initial.subarray(2 * thirdOfFrame), withoutCaustics.subarray(2 * thirdOfFrame), 0.04) > 35, 'transmitted caustics illuminate the pool');
 		// 上3分の1は視点より上を向くレイなので、水面や水中の描画の変化で合格することがない。
 		assert(changed(initial.subarray(0, thirdOfFrame), withoutCaustics.subarray(0, thirdOfFrame), 0.025) > 40, 'reflected caustics illuminate surfaces above water');
-		assert(changed(initial, await render(0, { tileGloss: 0 }), 0.015) > 150, 'the glaze adds visible reflections');
+		assert(changed(later, await render(9.75, { tileGloss: 0 }), 0.015) > 350, 'the glaze visibly reflects room geometry');
+		// 同じ場面で、9.75秒のプールに明るい室内の形が映る画素を検査する。
+		const reflectedRoomOnWater = await render(9.75, { tileGloss: 0, causticsStrength: 0 });
+		const waterReflectionGreen = (46 * 112 + 52) * 4 + 1;
+		assert(reflectedRoomOnWater[waterReflectionGreen] > 0.22, 'the pool reflects the lit room');
 		assert(changed(initial, await render(0, { lightIntensity: 0 }), 0.04) > 500, 'skylight visibly illuminates the room');
-		assert(initial.some((value, index) => index % 4 !== 3 && value > 1), 'highlight radiance above one is preserved');
+		const hdr = await render(0, { lightIntensity: 3 });
+		assert(hdr.some((value, index) => index % 4 !== 3 && value > 1), 'highlight radiance above one is preserved');
 
 		// Seed 0の8.5秒では、この画素の壁タイルが天窓で照らされた床を映す。
 		// 水の集光を止め、周囲の淡い光沢だけでは生まれない明るさを確認する。
@@ -101,15 +135,25 @@ export async function run() {
 
 		const renderTiled = await createRenderer(112, 72, 0, undefined, 31);
 		assert(changed(initial, await renderTiled(0), 0) === 0, 'tiled output matches the full pass');
+		const interrupted = await createRenderer(112, 72);
+		discardNextFrame = true;
+		try {
+			await interrupted(0);
+			throw new Error('Expected the first frame to be discarded');
+		} catch (error) {
+			assert(error instanceof Error && error.message === 'Discard test frame', 'discard the first bake before submission');
+		}
+		assert(changed(initial, await interrupted(0), 0) === 0, 'an unsubmitted bake is rebuilt before drawing');
 		const frozenCamera = await createRenderer(72, 112, 0, 0);
 		assert(changed(await frozenCamera(0), await frozenCamera(2.5), 0.02) > 30, 'the water moves with a fixed camera in portrait');
 
 		const darkCorridor = await render(15);
 		const sumGreen = (image: Float32Array) => image.reduce((sum, value, index) => index % 4 === 1 ? sum + value : sum, 0);
 		assert(sumGreen(darkCorridor) < 0.70 * sumGreen(initial), 'the corridor is darker away from skylights');
-		const unlit = await render(15, { lightIntensity: 0 });
-		const lowFlashlight = await render(15, { lightIntensity: 0, flashlightIntensity: 0.8 });
-		const highFlashlight = await render(15, { lightIntensity: 0, flashlightIntensity: 1.6 });
+		const diffuseOnly = { lightIntensity: 0, tileGloss: 0 };
+		const unlit = await render(15, diffuseOnly);
+		const lowFlashlight = await render(15, { ...diffuseOnly, flashlightIntensity: 0.8 });
+		const highFlashlight = await render(15, { ...diffuseOnly, flashlightIntensity: 1.6 });
 		const centerGreen = (36 * 112 + 56) * 4 + 1;
 		const edgeGreen = (36 * 112 + 4) * 4 + 1;
 		const firstGain = lowFlashlight[centerGreen] - unlit[centerGreen];

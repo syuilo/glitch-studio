@@ -1,11 +1,11 @@
 import { normalizeRandomSeed, randomAt } from '@gs/shared/utility/random-at.ts';
 
 export const GRID_SIZE = 7;
+export const PROBES_PER_ROOM = 12;
 export const DOOR_POSITIVE_X = 1;
 export const DOOR_NEGATIVE_X = 2;
 export const DOOR_POSITIVE_Z = 4;
 export const DOOR_NEGATIVE_Z = 8;
-export const AMBIENT_FALLOFF = 1.35;
 
 const ROUTE_ROOM_COUNT = 18;
 const SIDE_ROOM_COUNT = 6;
@@ -22,7 +22,6 @@ type Room = {
 	skylightStrength: number;
 	skylightCenter: Point;
 	lightSlope: Point;
-	portalLight: readonly number[];
 };
 type PathSection = { startDistance: number; endDistance: number } & (
 	| { kind: 'line'; start: Point; direction: Point }
@@ -31,7 +30,7 @@ type PathSection = { startDistance: number; endDistance: number } & (
 
 const emptyRoom: Room = {
 	halfExtent: [0, 0], ceiling: 0, doors: 0, poolHalfExtent: [0, 0], pillarRadius: 0,
-	skylightStrength: 0, skylightCenter: [0, 0], lightSlope: [0, 0], portalLight: [0, 0, 0, 0],
+	skylightStrength: 0, skylightCenter: [0, 0], lightSlope: [0, 0],
 };
 
 const directions = [
@@ -47,37 +46,6 @@ function roomIndex([x, z]: Point): number {
 
 function insideGrid([x, z]: Point): boolean {
 	return x >= 0 && z >= 0 && x < GRID_SIZE && z < GRID_SIZE;
-}
-
-function calculatePortalLighting(rooms: Room[]) {
-	const distanceToSkylight = new Int32Array(rooms.length).fill(-1);
-	const reachableRooms: number[] = [];
-	for (const [index, room] of rooms.entries()) {
-		if (room.skylightStrength > 0) {
-			distanceToSkylight[index] = 0;
-			reachableRooms.push(index);
-		}
-	}
-	// すべての天窓を始点に、開口を通る最短距離を求める。壁越しに近い部屋へ間接光が漏れない。
-	for (const index of reachableRooms) {
-		for (const { x, z, door } of directions) {
-			if ((rooms[index].doors & door) === 0) continue;
-			const neighbor = index + x + z * GRID_SIZE;
-			if (distanceToSkylight[neighbor] < 0) {
-				distanceToSkylight[neighbor] = distanceToSkylight[index] + 1;
-				reachableRooms.push(neighbor);
-			}
-		}
-	}
-	for (const index of reachableRooms) {
-		const room = rooms[index];
-		// 部屋の中心から開口まで半区画ある。開口を挟む両側で値を揃え、境界で明るさが跳ねるのを防ぐ。
-		room.portalLight = directions.map(({ x, z, door }) => {
-			if ((room.doors & door) === 0) return 0;
-			const neighbor = index + x + z * GRID_SIZE;
-			return Math.exp(-AMBIENT_FALLOFF * (0.5 + Math.min(distanceToSkylight[index], distanceToSkylight[neighbor])));
-		});
-	}
 }
 
 function buildCameraPath(route: readonly Point[]) {
@@ -219,10 +187,9 @@ export function generatePoolroomsLevel(seedValue: number) {
 			// 天窓のある部屋では水面から開口までの見通しを確保し、その間を通る反射光を近似する。
 			pillarRadius: !isStart && random() < 0.42 && !hasSkylight ? 0.032 : 0,
 			skylightStrength: hasSkylight ? 0.9 + 0.55 * random() : 0,
-			skylightCenter, lightSlope, portalLight: emptyRoom.portalLight,
+			skylightCenter, lightSlope,
 		};
 	}
-	calculatePortalLighting(rooms);
 	return { rooms, cameraPath: buildCameraPath(route) };
 }
 

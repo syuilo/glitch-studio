@@ -21,7 +21,6 @@ struct Room {
 	skylightStrength: f32,
 	skylightCenter: vec2f,
 	lightSlope: vec2f,
-	portalLight: vec4f,
 };
 
 struct Level {
@@ -34,7 +33,7 @@ struct Level {
 const EPSILON = 0.00032;
 const SURFACE_BIAS = 3.0 * EPSILON;
 const VIEW_DISTANCE = 6.0;
-const FLOOR_REFLECTION_DISTANCE = 2.4;
+const REFLECTION_DISTANCE = 2.4;
 const CORRIDOR_HALF_WIDTH = 0.122;
 const ARCH_SPRING_HEIGHT = 0.224;
 const POOL_FLOOR = -0.118;
@@ -68,26 +67,6 @@ fn roomCenter(cell: vec2i) -> vec2f {
 fn rectangleClearance(position: vec2f, halfExtent: vec2f) -> f32 {
 	let margins = halfExtent - abs(position);
 	return min(margins.x, margins.y);
-}
-
-fn ambientIllumination(room: Room, position: vec3f) -> f32 {
-	if (frame.lightIntensity <= 0.0) { return 0.022; }
-	let axial = vec4f(0.5 - position.x, 0.5 + position.x, 0.5 - position.z, 0.5 + position.z);
-	let acrossPortal = position.zzxx;
-	let throughPortals = room.portalLight * exp(-AMBIENT_FALLOFF * sqrt(axial * axial + acrossPortal * acrossPortal));
-	let fromDoor = max(max(throughPortals.x, throughPortals.y), max(throughPortals.z, throughPortals.w));
-	let distanceToSkylight = length(vec3f(position.xz - room.skylightCenter, room.ceiling - position.y));
-	let fromSkylight = 1.27 * room.skylightStrength * exp(-AMBIENT_FALLOFF * distanceToSkylight);
-	let alongX = abs(position.x) > abs(position.z);
-	let along = select(position.z, position.x, alongX);
-	let across = select(position.x, position.z, alongX);
-	let portal = select(2u, 0u, alongX) + select(1u, 0u, along >= 0.0);
-	var blend = 0.0;
-	if (room.portalLight[portal] > 0.0) {
-		// 区画の境界に近い通路では、両側の部屋に共通する開口からの光へ滑らかに寄せる。
-		blend = smoothstep(0.31, 0.5, abs(along)) * (1.0 - smoothstep(CORRIDOR_HALF_WIDTH, 0.22, abs(across)));
-	}
-	return 0.022 + frame.lightIntensity * mix(max(fromDoor, fromSkylight), throughPortals[portal], blend);
 }
 
 fn archClearance(lateral: f32, height: f32) -> f32 {
@@ -261,8 +240,8 @@ fn skylightMargin(room: Room, position: vec3f, slope: vec2f) -> f32 {
 	return min(rectangleClearance(atOpening, SKYLIGHT_HALF_EXTENT), rectangleClearance(atTop, SKYLIGHT_HALF_EXTENT));
 }
 
-fn visibleDaylight(room: Room, position: vec3f, normal: vec3f, cell: vec2i) -> f32 {
-	if (room.skylightStrength == 0.0 || frame.lightIntensity <= 0.0 || position.y >= room.ceiling) { return 0.0; }
+fn unitDaylight(room: Room, position: vec3f, normal: vec3f, cell: vec2i) -> f32 {
+	if (room.skylightStrength == 0.0 || position.y >= room.ceiling) { return 0.0; }
 	let toLight = lightDirection(room);
 	let center = roomCenter(cell);
 	let margin = skylightMargin(room, position - vec3f(center.x, 0.0, center.y), room.lightSlope);
@@ -271,7 +250,20 @@ fn visibleDaylight(room: Room, position: vec3f, normal: vec3f, cell: vec2i) -> f
 	let shadowLength = (room.ceiling + SKYLIGHT_DEPTH - shadowOrigin.y) / toLight.y - SURFACE_BIAS;
 	let occluder = traceScene(shadowOrigin, toLight, shadowLength, 40u, false, false);
 	if (occluder.surface != MISS || occluder.distance < shadowLength) { return 0.0; }
-	return frame.lightIntensity * room.skylightStrength * smoothstep(0.0, 0.018, margin);
+	return room.skylightStrength * smoothstep(0.0, 0.018, margin);
+}
+
+fn visibleDaylight(room: Room, position: vec3f, normal: vec3f, cell: vec2i) -> f32 {
+	if (frame.lightIntensity <= 0.0) { return 0.0; }
+	return frame.lightIntensity * unitDaylight(room, position, normal, cell);
+}
+
+fn hitsSkylight(room: Room, position: vec3f) -> bool {
+	return room.skylightStrength > 0.0 && position.y > room.ceiling + SKYLIGHT_DEPTH - 2.0 * EPSILON;
+}
+
+fn unitSkylightRadiance(room: Room) -> vec3f {
+	return DAYLIGHT * (2.8 * room.skylightStrength);
 }
 
 fn flashlightAt(position: vec3f, visibleFromCamera: bool) -> f32 {
@@ -283,7 +275,7 @@ fn flashlightAt(position: vec3f, visibleFromCamera: bool) -> f32 {
 	let cone = smoothstep(0.872, 0.977, dot(frame.forward, beamDirection));
 	if (cone <= 0.0) { return 0.0; }
 	if (!visibleFromCamera) {
-		// 光源を視点に置くので主レイの受光点は可視性を共有できる。水面に映る面だけ遮蔽を調べる。
+		// 光源を視点に置くので主レイの受光点は可視性を共有できる。反射先では遮蔽を調べる。
 		let reach = max(0.0, distance - 3.0 * SURFACE_BIAS);
 		let occluder = traceScene(frame.camera, beamDirection, reach, 56u, false, false);
 		if (occluder.surface != MISS || occluder.distance < reach) { return 0.0; }
@@ -299,79 +291,31 @@ fn flashlightHighlight(cosine: f32, surfaceSpread: f32) -> f32 {
 	return 0.0036 * (exponent + 2.0) * pow(clamp(cosine, 0.0, 1.0), exponent);
 }
 
-fn tileEnvironmentReflection(room: Room, local: vec3f, reflected: vec3f, ambient: f32) -> vec3f {
-	var radiance = ambient * mix(vec3f(0.10, 0.22, 0.22), vec3f(0.29, 0.33, 0.30), smoothstep(-0.15, 0.75, reflected.y));
-	if (reflected.y > 0.035 && room.skylightStrength > 0.0 && frame.lightIntensity > 0.0 && local.y < room.ceiling
-		&& rectangleClearance(local.xz, room.halfExtent) >= -EPSILON) {
-		// 釉薬に映る天窓の輪郭を、反射距離と粗さに応じて広げる。
-		let distance = (room.ceiling - local.y) / reflected.y;
-		let blur = 0.010 + min(distance, 0.65) * mix(0.27, 0.09, frame.tileGloss);
-		let margin = skylightMargin(room, local, reflected.xz / reflected.y);
-		let aperture = smoothstep(-blur, blur, margin);
-		radiance += aperture * DAYLIGHT * (2.8 * room.skylightStrength * frame.lightIntensity);
-	}
-	return radiance;
-}
+struct SolidSurface {
+	radiance: vec3f,
+	indirect: vec3f,
+	normal: vec3f,
+	glazeNormal: vec3f,
+	glaze: f32,
+};
 
-fn litFloorReflection(position: vec3f, normal: vec3f, reflected: vec3f, viewDistance: f32) -> vec3f {
-	if (frame.lightIntensity <= 0.0 || reflected.y >= -0.015 || position.y <= SURFACE_BIAS) { return vec3f(0.0); }
-	let floorDistance = -position.y / reflected.y;
-	if (floorDistance >= FLOOR_REFLECTION_DISTANCE) { return vec3f(0.0); }
-	let projected = position.xz + reflected.xz * floorDistance;
-	let cell = vec2i(floor(projected));
-	if (any(cell < vec2i(0)) || any(cell >= vec2i(GRID_SIZE))) { return vec3f(0.0); }
-	let room = readRoom(cell);
-	if (room.skylightStrength <= 0.0) { return vec3f(0.0); }
-	let local = projected - roomCenter(cell);
-	let localAbove = vec3f(local.x, 2.0 * SURFACE_BIAS, local.y);
-	// 床の平面との交点を先に調べ、プールのくぼみや壁の中を受光面にしない。
-	if (solidClearance(room, localAbove) <= EPSILON || solidClearance(room, vec3f(local.x, -SURFACE_BIAS, local.y)) >= 0.0) {
-		return vec3f(0.0);
-	}
-	let floorPosition = vec3f(projected.x, 0.0, projected.y);
-	let daylight = visibleDaylight(room, floorPosition, UP, cell);
-	if (daylight <= 0.0) { return vec3f(0.0); }
-	// 直射光のある候補だけを追跡する。通路の先も映しつつ、その間にある壁で反射を遮る。
-	let origin = position + normal * SURFACE_BIAS;
-	let toFloor = floorPosition + 2.0 * SURFACE_BIAS * UP - origin;
-	let reach = length(toFloor);
-	if (reach <= SURFACE_BIAS) { return vec3f(0.0); }
-	let obstruction = traceScene(origin, toFloor / reach, reach, 64u, false, false);
-	if (obstruction.surface != MISS || obstruction.distance < reach) { return vec3f(0.0); }
-	let footprint = frame.pixelAngle * (viewDistance + floorDistance) / max(0.26, -reflected.y)
-		+ 0.013 * (1.0 - frame.tileGloss) * floorDistance;
-	let albedo = tileMaterial(floorPosition, UP, footprint).albedo;
-	let falloff = exp(-0.28 * floorDistance) * (1.0 - smoothstep(0.75 * FLOOR_REFLECTION_DISTANCE, FLOOR_REFLECTION_DISTANCE, floorDistance));
-	return DAYLIGHT * albedo * (daylight * lightDirection(room).y * falloff);
-}
-
-fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, visibleFromCamera: bool) -> vec3f {
+fn solidSurface(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, blur: f32, visibleFromCamera: bool) -> SolidSurface {
 	let room = readRoom(hit.cell);
 	let center = roomCenter(hit.cell);
 	let local = position - vec3f(center.x, 0.0, center.y);
-	if (room.skylightStrength > 0.0 && local.y > room.ceiling + SKYLIGHT_DEPTH - 2.0 * EPSILON) {
-		return DAYLIGHT * (2.8 * room.skylightStrength * frame.lightIntensity);
+	if (hitsSkylight(room, position)) {
+		let sky = unitSkylightRadiance(room) * frame.lightIntensity;
+		return SolidSurface(sky, vec3f(0.0), -UP, -UP, 0.0);
 	}
 	let normal = solidNormal(room, local);
-	let footprint = frame.pixelAngle * viewDistance / max(0.26, abs(dot(normal, direction)));
+	let footprint = (frame.pixelAngle * viewDistance + blur) / max(0.26, abs(dot(normal, direction)));
 	let material = tileMaterial(position, normal, footprint);
 	let occlusion = smoothstep(0.005, 0.069, solidClearance(room, local + 0.075 * normal));
-	let illumination = ambientIllumination(room, local);
-	let ambient = vec3f(0.22, 0.36, 0.35) * illumination * (0.60 + 0.40 * occlusion) * (0.86 + 0.14 * normal.y);
+	let indirect = indirectLightAt(room, hit.cell, local, normal);
 	let direct = max(0.0, dot(normal, lightDirection(room))) * visibleDaylight(room, position, normal, hit.cell);
 	let caustics = reflectedWaterCaustics(room, local, center, normal, footprint);
-	var radiance = material.albedo * (ambient + DAYLIGHT * (direct + caustics));
+	var radiance = material.albedo * (indirect * (0.6 + 0.4 * occlusion) + DAYLIGHT * (direct + caustics));
 	let glaze = material.glaze * frame.tileGloss;
-	if (glaze > 0.0) {
-		let reflected = reflect(direction, material.glazeNormal);
-		let grazing = 1.0 - clamp(dot(-direction, material.glazeNormal), 0.0, 1.0);
-		let fresnel = 0.04 + 0.96 * pow(grazing, 5.0);
-		var reflectedRadiance = tileEnvironmentReflection(room, local, reflected, illumination);
-		if (visibleFromCamera && dot(normal, reflected) > 0.0) {
-			reflectedRadiance += litFloorReflection(position, normal, reflected, viewDistance);
-		}
-		radiance += reflectedRadiance * (glaze * fresnel);
-	}
 	let flashlight = flashlightAt(position, visibleFromCamera);
 	if (flashlight > 0.0) {
 		let toCamera = normalize(frame.camera - position);
@@ -379,10 +323,10 @@ fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, vi
 		let halfVector = toCamera - direction;
 		let halfNormal = halfVector * inverseSqrt(max(dot(halfVector, halfVector), 1e-12));
 		let surfaceSpread = mix(0.108, 0.052, frame.tileGloss);
-		let gloss = material.glaze * frame.tileGloss * flashlightHighlight(dot(material.glazeNormal, halfNormal), surfaceSpread);
+		let gloss = glaze * flashlightHighlight(dot(material.glazeNormal, halfNormal), surfaceSpread);
 		radiance += FLASHLIGHT_COLOR * (flashlight * (material.albedo * diffuse + gloss));
 	}
-	return radiance;
+	return SolidSurface(radiance, indirect, normal, material.glazeNormal, glaze);
 }
 
 fn waterNormal(position: vec2f) -> vec3f {
@@ -446,7 +390,19 @@ fn reflectedWaterCaustics(room: Room, local: vec3f, center: vec2f, normal: vec3f
 	return 0.52 * room.skylightStrength * frame.lightIntensity * frame.causticsStrength * receiver * pattern * falloff;
 }
 
-fn shadeWater(position: vec3f, direction: vec3f, viewDistance: f32, hit: Hit) -> vec3f {
+struct WaterSurface {
+	transmitted: vec3f,
+	indirect: vec3f,
+	normal: vec3f,
+	fresnel: f32,
+	glint: f32,
+};
+
+fn fresnelReflectance(cosine: f32, frontReflectance: f32) -> f32 {
+	return frontReflectance + (1.0 - frontReflectance) * pow(1.0 - clamp(cosine, 0.0, 1.0), 5.0);
+}
+
+fn waterSurface(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, blur: f32, visibleFromCamera: bool) -> WaterSurface {
 	let room = readRoom(hit.cell);
 	let center = roomCenter(hit.cell);
 	let normal = waterNormal(position.xz);
@@ -455,20 +411,22 @@ fn shadeWater(position: vec3f, direction: vec3f, viewDistance: f32, hit: Hit) ->
 	let exitXZ = center + select(-room.poolHalfExtent, room.poolHalfExtent, transmitted.xz >= vec2f(0.0));
 	let sideDistance = (exitXZ - position.xz) / nonzeroDirection(transmitted).xz;
 	let bottomDistance = (POOL_FLOOR - position.y) / transmitted.y;
-	let travel = min(bottomDistance, min(sideDistance.x, sideDistance.y));
+	let exitDistance = min(bottomDistance, min(sideDistance.x, sideDistance.y));
+	let travel = max(0.0, exitDistance);
 	var receiverNormal = UP;
-	if (travel == sideDistance.x) {
+	if (exitDistance == sideDistance.x) {
 		receiverNormal = vec3f(-sign(transmitted.x), 0.0, 0.0);
-	} else if (travel == sideDistance.y) {
+	} else if (exitDistance == sideDistance.y) {
 		receiverNormal = vec3f(0.0, 0.0, -sign(transmitted.z));
 	}
 	let receiver = position + transmitted * travel;
-	let footprint = frame.pixelAngle * (viewDistance + travel) / max(0.26, abs(dot(receiverNormal, transmitted)));
+	let footprint = (frame.pixelAngle * (viewDistance + travel) + blur) / max(0.26, abs(dot(receiverNormal, transmitted)));
 	let tile = tileMaterial(receiver, receiverNormal, footprint).albedo;
-	let illumination = ambientIllumination(room, position - vec3f(center.x, 0.0, center.y));
-	let flashlight = flashlightAt(position, true);
+	let local = position - vec3f(center.x, 0.0, center.y);
+	let indirect = indirectLightAt(room, hit.cell, local, receiverNormal);
+	let flashlight = flashlightAt(position, visibleFromCamera);
 	let underwaterFlashlight = flashlight * max(0.0, dot(receiverNormal, -transmitted));
-	var underwater = tile * (vec3f(0.15, 0.37, 0.38) * illumination + 0.72 * FLASHLIGHT_COLOR * underwaterFlashlight);
+	var underwater = tile * (indirect * vec3f(0.57, 0.94, 1.0) + 0.72 * FLASHLIGHT_COLOR * underwaterFlashlight);
 	if (room.skylightStrength > 0.0 && frame.lightIntensity > 0.0) {
 		let toWater = -refract(-lightDirection(room), UP, 1.0 / 1.333);
 		let waterEntry = receiver + toWater * ((WATER_HEIGHT - receiver.y) / toWater.y);
@@ -483,19 +441,52 @@ fn shadeWater(position: vec3f, direction: vec3f, viewDistance: f32, hit: Hit) ->
 		}
 	}
 	let transmission = exp(-vec3f(8.0, 2.3, 1.7) * travel);
-	let floorColor = underwater * transmission + vec3f(0.014, 0.17, 0.18) * (illumination + 0.38 * flashlight) * (1.0 - transmission);
-	let reflected = reflect(direction, normal);
-	var reflectedColor = vec3f(0.15, 0.28, 0.28) * illumination;
-	if (reflected.y > 0.0) {
-		let reflectionOrigin = position + SURFACE_BIAS * UP;
-		let reflection = traceScene(reflectionOrigin, reflected, 2.4, 48u, false, false);
-		if (reflection.surface == SOLID) {
-			reflectedColor = shadeSolid(reflection, reflectionOrigin + reflected * reflection.distance, reflected, viewDistance + reflection.distance, false);
-		}
-	}
-	let fresnel = 0.021 + 0.979 * pow(1.0 - clamp(dot(-direction, normal), 0.0, 1.0), 5.0);
+	let waterColor = vec3f(0.10, 0.43, 0.49) * (indirect + vec3f(0.16 * flashlight));
+	let floorColor = underwater * transmission + waterColor * (1.0 - transmission);
+	let fresnel = fresnelReflectance(dot(-direction, normal), 0.021);
 	let glint = 0.55 * flashlight * flashlightHighlight(dot(-direction, normal), 0.076);
-	return mix(floorColor, reflectedColor, fresnel) + FLASHLIGHT_COLOR * glint;
+	return WaterSurface(floorColor, indirectLightAt(room, hit.cell, local, UP), normal, fresnel, glint);
+}
+
+fn waterRadiance(surface: WaterSurface, reflected: vec3f) -> vec3f {
+	return mix(surface.transmitted, reflected, surface.fresnel) + FLASHLIGHT_COLOR * surface.glint;
+}
+
+fn roomReflection(position: vec3f, normal: vec3f, direction: vec3f, viewDistance: f32, roughness: f32, fallback: vec3f) -> vec3f {
+	if (dot(direction, normal) <= 0.0) { return fallback; }
+	let origin = position + SURFACE_BIAS * normal;
+	let hit = traceScene(origin, direction, REFLECTION_DISTANCE, 72u, true, false);
+	if (hit.surface == MISS) { return fallback; }
+	let reflectedPosition = origin + direction * hit.distance;
+	let totalDistance = viewDistance + hit.distance;
+	// 1本の反射レイの広がりに応じて、反射先の目地や光の細部を粗く評価する。
+	let blur = 0.16 * roughness * hit.distance;
+	var radiance: vec3f;
+	if (hit.surface == WATER) {
+		let water = waterSurface(hit, reflectedPosition, direction, totalDistance, blur, false);
+		radiance = waterRadiance(water, water.indirect);
+	} else {
+		radiance = solidSurface(hit, reflectedPosition, direction, totalDistance, blur, false).radiance;
+	}
+	let weight = exp(-(0.28 + roughness) * hit.distance)
+		* (1.0 - smoothstep(0.75 * REFLECTION_DISTANCE, REFLECTION_DISTANCE, hit.distance));
+	return mix(fallback, radiance, weight);
+}
+
+fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f) -> vec3f {
+	let surface = solidSurface(hit, position, direction, hit.distance, 0.0, true);
+	if (surface.glaze <= 0.0) { return surface.radiance; }
+	let reflected = reflect(direction, surface.glazeNormal);
+	let roughness = mix(0.30, 0.045, frame.tileGloss);
+	let reflection = roomReflection(position, surface.normal, reflected, hit.distance, roughness, surface.indirect);
+	let fresnel = fresnelReflectance(dot(-direction, surface.glazeNormal), 0.04);
+	return mix(surface.radiance, reflection, surface.glaze * fresnel);
+}
+
+fn shadeWater(hit: Hit, position: vec3f, direction: vec3f) -> vec3f {
+	let water = waterSurface(hit, position, direction, hit.distance, 0.0, true);
+	let reflected = roomReflection(position, UP, reflect(direction, water.normal), hit.distance, 0.025, water.indirect);
+	return waterRadiance(water, reflected);
 }
 
 @fragment
@@ -505,9 +496,9 @@ fn fs(@location(0) position: vec2f) -> @location(0) vec4f {
 	let worldPosition = frame.camera + direction * hit.distance;
 	var color = DISTANT_COLOR;
 	if (hit.surface == SOLID) {
-		color = shadeSolid(hit, worldPosition, direction, hit.distance, true);
+		color = shadeSolid(hit, worldPosition, direction);
 	} else if (hit.surface == WATER) {
-		color = shadeWater(worldPosition, direction, hit.distance, hit);
+		color = shadeWater(hit, worldPosition, direction);
 	}
 	let transmittance = exp(-0.28 * hit.distance);
 	color = mix(DISTANT_COLOR, color, transmittance) + DAYLIGHT * (hit.scatteredLight * frame.lightIntensity);

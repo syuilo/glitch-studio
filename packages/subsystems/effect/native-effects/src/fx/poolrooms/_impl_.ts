@@ -3,8 +3,8 @@ import { getSpatialHalfExtent } from '@gs/shared/spatial-coordinate.ts';
 import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import { beginOutputPass } from '../../multipass.ts';
 import definition from './_def_.ts';
-import { generatePoolroomsLevel, samplePoolroomsCameraPath } from './level.ts';
-import code, { uniforms } from './poolrooms.shader.ts?shader';
+import { generatePoolroomsLevel, PROBES_PER_ROOM, samplePoolroomsCameraPath } from './level.ts';
+import code, { structs, uniforms } from './poolrooms.shader.ts?shader';
 
 const CAMERA_HEIGHT = 0.155;
 const LOOK_AHEAD = 0.27;
@@ -19,15 +19,27 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		const [horizontalExtent, verticalExtent] = getSpatialHalfExtent(resolution);
 		const longSide = Math.max(resolution.width, resolution.height);
 
-		const layout = device.createBindGroupLayout({ entries: [
+		const renderLayout = device.createBindGroupLayout({ entries: [
 			{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
 			{ binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+			{ binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
 		] });
-		const pipeline = await device.createRenderPipelineAsync({
-			layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-			vertex: { module: defaultVertexShaderModule },
-			fragment: { module: device.createShaderModule({ code }), entryPoint: 'fs', targets: [{ format: output.format }] },
-		});
+		const bakeLayout = device.createBindGroupLayout({ entries: [
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+		] });
+		const shader = device.createShaderModule({ code });
+		const [renderPipeline, bakePipeline] = await Promise.all([
+			device.createRenderPipelineAsync({
+				layout: device.createPipelineLayout({ bindGroupLayouts: [renderLayout] }),
+				vertex: { module: defaultVertexShaderModule },
+				fragment: { module: shader, entryPoint: 'fs', targets: [{ format: output.format }] },
+			}),
+			device.createComputePipelineAsync({
+				layout: device.createPipelineLayout({ bindGroupLayouts: [bakeLayout] }),
+				compute: { module: shader, entryPoint: 'bakeIndirectLight' },
+			}),
+		]);
 		signal?.throwIfAborted();
 		const outputView = output.createView();
 		const frameValues = createShaderBuffer(uniforms.frame);
@@ -35,17 +47,28 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		levelValues.set({ rooms });
 		const levelBuffer = device.createBuffer({ size: levelValues.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 		const frameBuffer = device.createBuffer({ size: frameValues.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+		const probeCount = rooms.length * PROBES_PER_ROOM;
+		const irradianceBuffer = device.createBuffer({ size: probeCount * structs.IrradianceProbe.byteLength, usage: GPUBufferUsage.STORAGE });
 		device.queue.writeBuffer(levelBuffer, 0, levelValues.arrayBuffer);
-		const bindGroup = device.createBindGroup({ layout, entries: [
+		const renderBindings = device.createBindGroup({ layout: renderLayout, entries: [
 			{ binding: 0, resource: { buffer: frameBuffer } },
 			{ binding: 1, resource: { buffer: levelBuffer } },
+			{ binding: 2, resource: { buffer: irradianceBuffer } },
 		] });
+		const bakeBindings = device.createBindGroup({ layout: bakeLayout, entries: [
+			{ binding: 1, resource: { buffer: levelBuffer } },
+			{ binding: 3, resource: { buffer: irradianceBuffer } },
+		] });
+		let lightingBakePending = true;
 
 		return {
 			getRenderWorkloadHint() {
-				// 1画素あたりのレイ本数と反復数に固定の上限があるため、カメラが動く間も
-				// 自動タイル描画で同じ負荷の見積もりを使う。懐中電灯を点灯するときは水面に映る光の遮蔽判定も測り直す。
-				return { key: Number(inputs.flashlightIntensity.value > 0), workPerPixel: 1 };
+				// 初回は照度の計算パスが加わる。点灯時は反射先で懐中電灯の遮蔽も調べる。
+				return { key: Number(lightingBakePending) * 2 + Number(inputs.flashlightIntensity.value > 0), workPerPixel: 1 };
+			},
+			invalidateRenderCache() {
+				// ベイクを記録した描画が中断された場合、次の描画で作り直す。
+				lightingBakePending = true;
 			},
 			render({ commandEncoder, time }) {
 				const distance = speed > 0 ? (time % (cameraPath.length / speed)) * speed : 0;
@@ -76,15 +99,24 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 					causticsStrength: Math.min(3, Math.max(0, inputs.causticsStrength.value)),
 				});
 				device.queue.writeBuffer(frameBuffer, 0, frameValues.arrayBuffer);
+				if (lightingBakePending) {
+					const bakePass = commandEncoder.beginComputePass({ label: 'Poolrooms indirect light' });
+					bakePass.setPipeline(bakePipeline);
+					bakePass.setBindGroup(0, bakeBindings);
+					bakePass.dispatchWorkgroups(probeCount);
+					bakePass.end();
+					lightingBakePending = false;
+				}
 				const pass = beginOutputPass(commandEncoder, outputView);
-				pass.setPipeline(pipeline);
-				pass.setBindGroup(0, bindGroup);
+				pass.setPipeline(renderPipeline);
+				pass.setBindGroup(0, renderBindings);
 				pass.draw(3);
 				pass.end();
 			},
 			dispose() {
 				frameBuffer.destroy();
 				levelBuffer.destroy();
+				irradianceBuffer.destroy();
 			},
 		};
 	},
