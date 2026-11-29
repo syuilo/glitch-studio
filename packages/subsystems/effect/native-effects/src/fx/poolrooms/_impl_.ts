@@ -44,8 +44,8 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 		return {
 			getRenderWorkloadHint() {
 				// 1画素あたりのレイ本数と反復数に固定の上限があるため、カメラが動く間も
-				// 自動タイル描画で同じ負荷の見積もりを使う。実測による再評価はコントローラーが行う。
-				return { key: 'poolrooms', workPerPixel: 1 };
+				// 自動タイル描画で同じ負荷の見積もりを使う。懐中電灯を点灯するときは水面に映る光の遮蔽判定も測り直す。
+				return { key: Number(inputs.flashlightIntensity.value > 0), workPerPixel: 1 };
 			},
 			render({ commandEncoder, time }) {
 				const distance = speed > 0 ? (time % (cameraPath.length / speed)) * speed : 0;
@@ -70,6 +70,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs, ne
 					// 位相の周期をそろえてから変換することで、長時間でも f32 化で波の動きが止まらない。
 					wavePhase: (time % WAVE_PERIOD) * (2 * Math.PI / WAVE_PERIOD),
 					lightIntensity: Math.min(3, Math.max(0, inputs.lightIntensity.value)),
+					flashlightIntensity: Math.min(4, Math.max(0, inputs.flashlightIntensity.value)),
 					tileGloss: Math.min(1, Math.max(0, inputs.tileGloss.value)),
 					causticsStrength: Math.min(3, Math.max(0, inputs.causticsStrength.value)),
 				});

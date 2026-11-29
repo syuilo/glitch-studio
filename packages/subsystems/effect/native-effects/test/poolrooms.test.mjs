@@ -10,22 +10,31 @@ const directions = [
 
 // 【Seedで再現するマップの開口がつながり、カメラが通路内を周回する】
 // 区画の片側だけに開口があると描画上の行き止まりが生まれる。複数のSeedで両側の開口を照合する。
+// 光の減衰でも同じ開口を使う。境界の両側の値が一致し、天窓から遠い開口が暗くなることを確認する。
 // 部屋を直線で結ぶだけでは曲がり角で進行方向が跳ねるので、閉路の継ぎ目でも姿勢が連続することを確認する。
 test('generates connected rooms and a continuous closed camera path from the seed', () => {
 	assert.deepEqual(generatePoolroomsLevel(13), generatePoolroomsLevel(13));
 	assert.notDeepEqual(generatePoolroomsLevel(13), generatePoolroomsLevel(14));
+	const portalLighting = generatePoolroomsLevel(0).rooms.flatMap(room => room.portalLight).filter(intensity => intensity > 0);
+	assert.ok(Math.min(...portalLighting) < 0.35 * Math.max(...portalLighting), 'connected openings farther from skylights receive less light');
 
 	for (let seed = -16; seed < 32; seed++) {
 		const { rooms, cameraPath } = generatePoolroomsLevel(seed);
 		for (const [index, room] of rooms.entries()) {
 			const x = index % GRID_SIZE;
 			const z = Math.floor(index / GRID_SIZE);
-			for (const [offsetX, offsetZ, door, opposite] of directions) {
-				if ((room.doors & door) === 0) continue;
+			for (const [doorIndex, [offsetX, offsetZ, door, opposite]] of directions.entries()) {
+				if ((room.doors & door) === 0) {
+					assert.equal(room.portalLight[doorIndex], 0);
+					continue;
+				}
 				const neighborX = x + offsetX;
 				const neighborZ = z + offsetZ;
 				assert.ok(neighborX >= 0 && neighborX < GRID_SIZE && neighborZ >= 0 && neighborZ < GRID_SIZE);
-				assert.ok((rooms[neighborX + neighborZ * GRID_SIZE].doors & opposite) !== 0);
+				const neighbor = rooms[neighborX + neighborZ * GRID_SIZE];
+				const oppositeIndex = directions.findIndex(([, , neighborDoor]) => neighborDoor === opposite);
+				assert.ok((neighbor.doors & opposite) !== 0);
+				assert.equal(room.portalLight[doorIndex], neighbor.portalLight[oppositeIndex]);
 			}
 		}
 

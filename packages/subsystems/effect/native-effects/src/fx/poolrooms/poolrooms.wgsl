@@ -8,6 +8,7 @@ struct Frame {
 	up: vec3f,
 	causticsStrength: f32,
 	tileGloss: f32,
+	flashlightIntensity: f32,
 };
 
 struct Room {
@@ -19,6 +20,7 @@ struct Room {
 	skylightStrength: f32,
 	skylightCenter: vec2f,
 	lightSlope: vec2f,
+	portalLight: vec4f,
 };
 
 struct Level {
@@ -38,7 +40,8 @@ const WATER_HEIGHT = -0.014;
 const SKYLIGHT_DEPTH = 0.070;
 const SKYLIGHT_HALF_EXTENT = vec2f(0.132, 0.106);
 const DAYLIGHT = vec3f(1.0, 0.96, 0.83);
-const DISTANT_COLOR = vec3f(0.018, 0.042, 0.044);
+const FLASHLIGHT_COLOR = vec3f(0.90, 0.96, 1.0);
+const DISTANT_COLOR = vec3f(0.0025, 0.005, 0.006);
 const UP = vec3f(0.0, 1.0, 0.0);
 
 const MISS = 0u;
@@ -63,6 +66,26 @@ fn roomCenter(cell: vec2i) -> vec2f {
 fn rectangleClearance(position: vec2f, halfExtent: vec2f) -> f32 {
 	let margins = halfExtent - abs(position);
 	return min(margins.x, margins.y);
+}
+
+fn ambientIllumination(room: Room, position: vec3f) -> f32 {
+	if (frame.lightIntensity <= 0.0) { return 0.022; }
+	let axial = vec4f(0.5 - position.x, 0.5 + position.x, 0.5 - position.z, 0.5 + position.z);
+	let acrossPortal = position.zzxx;
+	let throughPortals = room.portalLight * exp(-AMBIENT_FALLOFF * sqrt(axial * axial + acrossPortal * acrossPortal));
+	let fromDoor = max(max(throughPortals.x, throughPortals.y), max(throughPortals.z, throughPortals.w));
+	let distanceToSkylight = length(vec3f(position.xz - room.skylightCenter, room.ceiling - position.y));
+	let fromSkylight = 1.27 * room.skylightStrength * exp(-AMBIENT_FALLOFF * distanceToSkylight);
+	let alongX = abs(position.x) > abs(position.z);
+	let along = select(position.z, position.x, alongX);
+	let across = select(position.x, position.z, alongX);
+	let portal = select(2u, 0u, alongX) + select(1u, 0u, along >= 0.0);
+	var blend = 0.0;
+	if (room.portalLight[portal] > 0.0) {
+		// 区画の境界に近い通路では、両側の部屋に共通する開口からの光へ滑らかに寄せる。
+		blend = smoothstep(0.31, 0.5, abs(along)) * (1.0 - smoothstep(CORRIDOR_HALF_WIDTH, 0.22, abs(across)));
+	}
+	return 0.022 + frame.lightIntensity * mix(max(fromDoor, fromSkylight), throughPortals[portal], blend);
 }
 
 fn archClearance(lateral: f32, height: f32) -> f32 {
@@ -249,12 +272,29 @@ fn visibleDaylight(room: Room, position: vec3f, normal: vec3f, cell: vec2i) -> f
 	return frame.lightIntensity * room.skylightStrength * smoothstep(0.0, 0.018, margin);
 }
 
-fn tileSpecular(room: Room, local: vec3f, direction: vec3f, normal: vec3f, glaze: f32) -> vec3f {
+fn flashlightAt(position: vec3f, visibleFromCamera: bool) -> f32 {
+	if (frame.flashlightIntensity <= 0.0) { return 0.0; }
+	let offset = position - frame.camera;
+	let distanceSquared = dot(offset, offset);
+	let distance = sqrt(distanceSquared);
+	let beamDirection = offset / max(distance, EPSILON);
+	let cone = smoothstep(0.872, 0.977, dot(frame.forward, beamDirection));
+	if (cone <= 0.0) { return 0.0; }
+	if (!visibleFromCamera) {
+		// 光源を視点に置くので主レイの受光点は可視性を共有できる。水面に映る面だけ遮蔽を調べる。
+		let reach = max(0.0, distance - 3.0 * SURFACE_BIAS);
+		let occluder = traceScene(frame.camera, beamDirection, reach, 56u, false, false);
+		if (occluder.surface != MISS || occluder.distance < reach) { return 0.0; }
+	}
+	return frame.flashlightIntensity * cone / (1.0 + 4.0 * distanceSquared);
+}
+
+fn tileSpecular(room: Room, local: vec3f, direction: vec3f, normal: vec3f, glaze: f32, ambient: f32) -> vec3f {
 	if (glaze == 0.0 || frame.tileGloss == 0.0) { return vec3f(0.0); }
 	let reflected = reflect(direction, normal);
 	let grazing = 1.0 - clamp(dot(-direction, normal), 0.0, 1.0);
 	let fresnel = 0.04 + 0.96 * pow(grazing, 5.0);
-	var radiance = mix(vec3f(0.10, 0.22, 0.22), vec3f(0.29, 0.33, 0.30), smoothstep(-0.15, 0.75, reflected.y));
+	var radiance = ambient * mix(vec3f(0.10, 0.22, 0.22), vec3f(0.29, 0.33, 0.30), smoothstep(-0.15, 0.75, reflected.y));
 	if (reflected.y > 0.035 && room.skylightStrength > 0.0 && frame.lightIntensity > 0.0 && local.y < room.ceiling
 		&& rectangleClearance(local.xz, room.halfExtent) >= -EPSILON) {
 		// 釉薬に映る天窓の輪郭を、反射距離と粗さに応じて広げる。
@@ -267,7 +307,7 @@ fn tileSpecular(room: Room, local: vec3f, direction: vec3f, normal: vec3f, glaze
 	return radiance * (glaze * frame.tileGloss * fresnel);
 }
 
-fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32) -> vec3f {
+fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32, visibleFromCamera: bool) -> vec3f {
 	let room = readRoom(hit.cell);
 	let center = roomCenter(hit.cell);
 	let local = position - vec3f(center.x, 0.0, center.y);
@@ -278,11 +318,22 @@ fn shadeSolid(hit: Hit, position: vec3f, direction: vec3f, viewDistance: f32) ->
 	let footprint = frame.pixelAngle * viewDistance / max(0.26, abs(dot(normal, direction)));
 	let material = tileMaterial(position, normal, footprint);
 	let occlusion = smoothstep(0.005, 0.069, solidClearance(room, local + 0.075 * normal));
-	let ambient = vec3f(0.22, 0.36, 0.35) * (0.60 + 0.40 * occlusion) * (0.86 + 0.14 * normal.y);
+	let illumination = ambientIllumination(room, local);
+	let ambient = vec3f(0.22, 0.36, 0.35) * illumination * (0.60 + 0.40 * occlusion) * (0.86 + 0.14 * normal.y);
 	let direct = max(0.0, dot(normal, lightDirection(room))) * visibleDaylight(room, position, normal, hit.cell);
 	let caustics = reflectedWaterCaustics(room, local, center, normal, footprint);
-	return material.albedo * (ambient + DAYLIGHT * (direct + caustics))
-		+ tileSpecular(room, local, direction, material.glazeNormal, material.glaze);
+	var radiance = material.albedo * (ambient + DAYLIGHT * (direct + caustics))
+		+ tileSpecular(room, local, direction, material.glazeNormal, material.glaze, illumination);
+	let flashlight = flashlightAt(position, visibleFromCamera);
+	if (flashlight > 0.0) {
+		let toCamera = normalize(frame.camera - position);
+		let diffuse = max(0.0, dot(normal, toCamera));
+		let halfVector = toCamera - direction;
+		let halfNormal = halfVector * inverseSqrt(max(dot(halfVector, halfVector), 1e-12));
+		let gloss = 0.22 * material.glaze * frame.tileGloss * pow(max(0.0, dot(material.glazeNormal, halfNormal)), 72.0);
+		radiance += FLASHLIGHT_COLOR * (flashlight * (material.albedo * diffuse + gloss));
+	}
+	return radiance;
 }
 
 fn waterNormal(position: vec2f) -> vec3f {
@@ -365,7 +416,10 @@ fn shadeWater(position: vec3f, direction: vec3f, viewDistance: f32, hit: Hit) ->
 	let receiver = position + transmitted * travel;
 	let footprint = frame.pixelAngle * (viewDistance + travel) / max(0.26, abs(dot(receiverNormal, transmitted)));
 	let tile = tileMaterial(receiver, receiverNormal, footprint).albedo;
-	var underwater = tile * vec3f(0.15, 0.37, 0.38);
+	let illumination = ambientIllumination(room, position - vec3f(center.x, 0.0, center.y));
+	let flashlight = flashlightAt(position, true);
+	let underwaterFlashlight = flashlight * max(0.0, dot(receiverNormal, -transmitted));
+	var underwater = tile * (vec3f(0.15, 0.37, 0.38) * illumination + 0.72 * FLASHLIGHT_COLOR * underwaterFlashlight);
 	if (room.skylightStrength > 0.0 && frame.lightIntensity > 0.0) {
 		let toWater = -refract(-lightDirection(room), UP, 1.0 / 1.333);
 		let waterEntry = receiver + toWater * ((WATER_HEIGHT - receiver.y) / toWater.y);
@@ -380,18 +434,19 @@ fn shadeWater(position: vec3f, direction: vec3f, viewDistance: f32, hit: Hit) ->
 		}
 	}
 	let transmission = exp(-vec3f(8.0, 2.3, 1.7) * travel);
-	let floorColor = underwater * transmission + vec3f(0.014, 0.17, 0.18) * (1.0 - transmission);
+	let floorColor = underwater * transmission + vec3f(0.014, 0.17, 0.18) * (illumination + 0.38 * flashlight) * (1.0 - transmission);
 	let reflected = reflect(direction, normal);
-	var reflectedColor = vec3f(0.15, 0.28, 0.28);
+	var reflectedColor = vec3f(0.15, 0.28, 0.28) * illumination;
 	if (reflected.y > 0.0) {
 		let reflectionOrigin = position + SURFACE_BIAS * UP;
 		let reflection = traceScene(reflectionOrigin, reflected, 2.4, 48u, false, false);
 		if (reflection.surface == SOLID) {
-			reflectedColor = shadeSolid(reflection, reflectionOrigin + reflected * reflection.distance, reflected, viewDistance + reflection.distance);
+			reflectedColor = shadeSolid(reflection, reflectionOrigin + reflected * reflection.distance, reflected, viewDistance + reflection.distance, false);
 		}
 	}
 	let fresnel = 0.021 + 0.979 * pow(1.0 - clamp(dot(-direction, normal), 0.0, 1.0), 5.0);
-	return mix(floorColor, reflectedColor, fresnel);
+	let glint = flashlight * pow(max(0.0, dot(-direction, normal)), 100.0);
+	return mix(floorColor, reflectedColor, fresnel) + 0.32 * FLASHLIGHT_COLOR * glint;
 }
 
 @fragment
@@ -401,7 +456,7 @@ fn fs(@location(0) position: vec2f) -> @location(0) vec4f {
 	let worldPosition = frame.camera + direction * hit.distance;
 	var color = DISTANT_COLOR;
 	if (hit.surface == SOLID) {
-		color = shadeSolid(hit, worldPosition, direction, hit.distance);
+		color = shadeSolid(hit, worldPosition, direction, hit.distance, true);
 	} else if (hit.surface == WATER) {
 		color = shadeWater(worldPosition, direction, hit.distance, hit);
 	}

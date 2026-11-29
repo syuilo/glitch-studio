@@ -95,6 +95,20 @@ export async function run() {
 		assert(changed(initial, await renderTiled(0), 0) === 0, 'tiled output matches the full pass');
 		const frozenCamera = await createRenderer(72, 112, 0, 0);
 		assert(changed(await frozenCamera(0), await frozenCamera(2.5), 0.02) > 30, 'the water moves with a fixed camera in portrait');
+
+		const darkCorridor = await render(15);
+		const sumGreen = (image: Float32Array) => image.reduce((sum, value, index) => index % 4 === 1 ? sum + value : sum, 0);
+		assert(sumGreen(darkCorridor) < 0.70 * sumGreen(initial), 'the corridor is darker away from skylights');
+		const unlit = await render(15, { lightIntensity: 0 });
+		const lowFlashlight = await render(15, { lightIntensity: 0, flashlightIntensity: 0.8 });
+		const highFlashlight = await render(15, { lightIntensity: 0, flashlightIntensity: 1.6 });
+		const centerGreen = (36 * 112 + 56) * 4 + 1;
+		const edgeGreen = (36 * 112 + 4) * 4 + 1;
+		const firstGain = lowFlashlight[centerGreen] - unlit[centerGreen];
+		const secondGain = highFlashlight[centerGreen] - lowFlashlight[centerGreen];
+		assert(firstGain > 0.015, 'the flashlight illuminates the center independently of skylights: ' + firstGain);
+		assert(Math.abs(firstGain - secondGain) < 0.001, 'flashlight intensity scales the beam: ' + secondGain);
+		assert(highFlashlight[edgeGreen] === unlit[edgeGreen], 'a surface outside the cone stays dark');
 		assert(errors.length === 0, errors.join('\n'));
 	} finally {
 		for (const dispose of disposers) dispose();
