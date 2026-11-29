@@ -5,6 +5,12 @@ const frameZero = { time: 0, timeDelta: 0 };
 const defaultResolution = { width: 52, height: 36 };
 const defaultExposure = Math.log2(0.70);
 const literal = value => ({ inputSource: 'literal', value });
+const lightColorParameters = [
+	'cobaltSectorColor', 'cyanSectorColor', 'tealSectorColor', 'goldSectorColor',
+	'amberSectorColor', 'redSectorColor', 'crimsonSectorColor', 'violetSectorColor',
+	'goldSpotColor', 'cyanSpotColor', 'redSpotColor',
+	'silverStripColor', 'warmGlintColor', 'paleGlintColor',
+];
 
 function samePixels(actual, expected, reason) {
 	check(actual.length === expected.length && actual.every((value, index) => value === expected[index]), reason);
@@ -41,7 +47,7 @@ export async function run() {
 			const { texture } = instance.outputs.get('output');
 			check(texture.format === 'rgba16float', 'Chrome Drapery uses the linear color texture format');
 			const values = await read(texture);
-			check(values.every((value, index) => index % 4 === 3 ? value === 1 : Number.isFinite(value) && value >= 0), 'finite nonnegative color and opaque alpha');
+			check(values.every((value, index) => index % 4 === 3 ? value === 1 : Number.isFinite(value)), 'finite color and opaque alpha');
 			return values;
 		}
 
@@ -65,6 +71,32 @@ export async function run() {
 					near(brighter[index], hdr[index] * 2, 'a one-stop increase doubles HDR radiance', 0.002);
 				}
 			}
+
+			// 色領域・スポット・帯状ライトをすべて黒にすると、周囲の色を混ぜる帯からも光が残らない。
+			// 各パラメータから単独で光を出し、defaultValueだけ変わって実際の描画に反映されない漏れを検出する。
+			const unlitParams = {
+				...Object.fromEntries(lightColorParameters.map(name => [name, literal([0, 0, 0, 1])])),
+				toneMapping: literal('hdr'),
+			};
+			const unlit = await draw(await place(unlitParams));
+			check(unlit.every((value, index) => index % 4 === 3 || value === 0), 'black lights leave zero HDR radiance');
+			for (const name of lightColorParameters) {
+				const lit = await draw(await place({ ...unlitParams, [name]: literal([2, 0, 0, 1]) }));
+				check(lit.some((value, index) => index % 4 === 0 && value > 0.002), name + ' emits light');
+				check(lit.every((value, index) => index % 4 === 0 || index % 4 === 3 || value === 0), name + ' uses its selected RGB components');
+			}
+
+			// 描画を作り直さずに照明色が変わることと、発光のRGBがHDRの符号を保持することを確認する。
+			const animatedLight = await place({
+				...unlitParams,
+				cobaltSectorColor: { inputSource: 'expression', expression: '[2 - TIME, TIME, -0.25, 0]' },
+			});
+			const redLight = await draw(animatedLight);
+			check(redLight.some((value, index) => index % 4 === 0 && value > 0.002), 'light RGB drives emission at alpha zero');
+			check(redLight.some((value, index) => index % 4 === 2 && value < -0.002), 'light color preserves negative blue in HDR');
+			const greenLight = await draw(animatedLight, { time: 2, timeDelta: 1000 / 60 });
+			check(greenLight.every((value, index) => index % 4 !== 0 || value === 0), 'animated light clears red');
+			check(greenLight.some((value, index) => index % 4 === 1 && value > 0.002), 'animated light updates green on the same placement');
 
 			// Timeを明示したときだけひだが動き、同じ時刻に戻れば違うtimeDeltaでも画素が一致する。
 			samePixels(await draw(defaults, { time: 7, timeDelta: 1000 / 24 }), studio, 'literal Time holds the default pose');

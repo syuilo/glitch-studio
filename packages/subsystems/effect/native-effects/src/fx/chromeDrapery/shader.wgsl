@@ -13,6 +13,15 @@ struct Uniforms {
 	exposureMultiplier: f32,
 	toneMapStudio: u32,
 	sampleCount: u32,
+	sectorColors: array<vec4f, 8>,
+	goldSpotColor: vec4f,
+	cyanSpotColor: vec4f,
+	redSpotColor: vec4f,
+	silverStripColor: vec4f,
+	warmGlintColor: vec4f,
+	paleGlintColor: vec4f,
+	warmGlintPaletteScale: vec3f,
+	paleGlintPaletteScale: vec3f,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -165,20 +174,16 @@ fn studioStrip(direction: vec3f, normalAxis: vec3f, lengthAxis: vec3f, width: f3
 	return exp(-transverse * transverse) * falloff * mix(1.0, width / widened, 0.55);
 }
 
-struct StudioSector {
-	direction: vec3f,
-	radiance: vec3f,
-}
-
-const STUDIO_SECTORS = array(
-	StudioSector(normalize(vec3f(-0.18, -0.10, 0.98)), vec3f(0.02, 0.48, 3.45)),
-	StudioSector(normalize(vec3f(0.45, -0.32, 0.83)), vec3f(0.00, 2.55, 4.10)),
-	StudioSector(normalize(vec3f(-0.12, 0.65, 0.75)), vec3f(0.00, 2.15, 3.10)),
-	StudioSector(normalize(vec3f(0.52, 0.46, 0.72)), vec3f(4.60, 1.55, 0.04) * GOLD_INTENSITY),
-	StudioSector(normalize(vec3f(0.05, -0.62, 0.78)), vec3f(4.00, 2.05, 0.06) * GOLD_INTENSITY),
-	StudioSector(normalize(vec3f(-0.62, 0.24, 0.75)), vec3f(4.20, 0.06, 0.14)),
-	StudioSector(normalize(vec3f(-0.38, 0.08, 0.92)), vec3f(4.80, 0.10, 0.16)),
-	StudioSector(normalize(vec3f(-0.55, -0.52, 0.65)), vec3f(0.60, 0.08, 2.95)),
+// sectorColorsと同じ順番で、スタジオにおける各色領域の向きを定義する。
+const STUDIO_SECTOR_DIRECTIONS = array(
+	normalize(vec3f(-0.18, -0.10, 0.98)), // Cobalt
+	normalize(vec3f(0.45, -0.32, 0.83)), // Cyan
+	normalize(vec3f(-0.12, 0.65, 0.75)), // Teal
+	normalize(vec3f(0.52, 0.46, 0.72)), // Gold
+	normalize(vec3f(0.05, -0.62, 0.78)), // Amber
+	normalize(vec3f(-0.62, 0.24, 0.75)), // Red
+	normalize(vec3f(-0.38, 0.08, 0.92)), // Crimson
+	normalize(vec3f(-0.55, -0.52, 0.65)), // Violet
 );
 
 fn sampleStudio(origin: vec3f, ray: vec3f, roughness: f32, crestMask: f32) -> vec3f {
@@ -193,9 +198,8 @@ fn sampleStudio(origin: vec3f, ray: vec3f, roughness: f32, crestMask: f32) -> ve
 	var radiance = vec3f(0.0);
 	var totalWeight = 0.0001;
 	for (var sectorIndex = 0u; sectorIndex < 8u; sectorIndex++) {
-		let sector = STUDIO_SECTORS[sectorIndex];
-		let weight = exp(sectorSharpness * dot(hitDirection, sector.direction));
-		radiance += sector.radiance * weight;
+		let weight = exp(sectorSharpness * dot(hitDirection, STUDIO_SECTOR_DIRECTIONS[sectorIndex]));
+		radiance += uniforms.sectorColors[sectorIndex].rgb * weight;
 		totalWeight += weight;
 	}
 	radiance *= (0.28 + 1.10 * smoothstep(-0.35, 0.85, hitDirection.z)) / totalWeight;
@@ -204,13 +208,13 @@ fn sampleStudio(origin: vec3f, ray: vec3f, roughness: f32, crestMask: f32) -> ve
 	let goldPeak = pow(max(dot(hitDirection, normalize(vec3f(0.50, 0.44, 0.75))), 0.0), 16.0 * peakSharpness);
 	let cyanPeak = pow(max(dot(hitDirection, normalize(vec3f(0.50, -0.30, 0.81))), 0.0), 14.0 * peakSharpness);
 	let redPeak = pow(max(dot(hitDirection, normalize(vec3f(-0.48, 0.16, 0.86))), 0.0), 14.0 * peakSharpness);
-	radiance += vec3f(7.5, 4.8, 0.65) * goldPeak * GOLD_INTENSITY * (0.40 + 0.60 * crestMask);
-	radiance += vec3f(0.25, 3.40, 4.80) * cyanPeak * (0.45 + 0.55 * crestMask);
-	radiance += vec3f(4.80, 0.18, 0.22) * redPeak * (0.45 + 0.55 * crestMask);
+	radiance += uniforms.goldSpotColor.rgb * goldPeak * GOLD_INTENSITY * (0.40 + 0.60 * crestMask);
+	radiance += uniforms.cyanSpotColor.rgb * cyanPeak * (0.45 + 0.55 * crestMask);
+	radiance += uniforms.redSpotColor.rgb * redPeak * (0.45 + 0.55 * crestMask);
 
 	let silverBand = studioStrip(direction, normalize(vec3f(0.74, -0.50, -0.45)),
 		normalize(vec3f(0.56, 0.80, -0.20)), 0.080, 0.86, roughness);
-	radiance += vec3f(1.10, 1.65, 2.75) * silverBand;
+	radiance += uniforms.silverStripColor.rgb * silverBand;
 
 	let inverseFlagWidth = 1.0 / (0.15 + roughness * 0.16);
 	let firstFlag = dot(direction, normalize(vec3f(0.28, -0.15, 0.95))) * inverseFlagWidth;
@@ -218,9 +222,11 @@ fn sampleStudio(origin: vec3f, ray: vec3f, roughness: f32, crestMask: f32) -> ve
 	radiance *= 1.0 - FLAG_CONTRAST * 0.90 * exp(-firstFlag * firstFlag);
 	radiance *= 1.0 - FLAG_CONTRAST * 0.82 * exp(-secondFlag * secondFlag);
 
-	let sectorHue = normalize(radiance + vec3f(0.25));
-	let firstGlintTint = mix(vec3f(1.0, 0.72, 0.22), sectorHue, 0.35);
-	let secondGlintTint = mix(vec3f(0.95, 0.82, 0.45), sectorHue, 0.50);
+	let palette = radiance + vec3f(0.25);
+	// 設定色の負の成分が加算分を打ち消しても、帯状ライトの色を有限に保つ。
+	let sectorHue = palette * inverseSqrt(max(dot(palette, palette), 1e-8));
+	let firstGlintTint = mix(uniforms.warmGlintColor.rgb, sectorHue * uniforms.warmGlintPaletteScale, 0.35);
+	let secondGlintTint = mix(uniforms.paleGlintColor.rgb, sectorHue * uniforms.paleGlintPaletteScale, 0.50);
 	let firstGlint = studioStrip(direction, normalize(vec3f(0.84, 0.42, -0.34)),
 		normalize(vec3f(-0.40, 0.88, 0.25)), 0.042, 0.85, roughness);
 	let secondGlint = studioStrip(direction, normalize(vec3f(0.10, 0.92, -0.38)),
@@ -323,7 +329,8 @@ fn cameraRay(pixel: vec2f) -> vec3f {
 	return normalize(forward * 2.45 + right * (screen.x * 1.45) + up * (screen.y * 1.45));
 }
 
-fn studioToneMap(exposed: vec3f) -> vec3f {
+fn studioToneMap(hdr: vec3f) -> vec3f {
+	let exposed = max(hdr, vec3f(0.0));
 	let aces = clamp(exposed * (2.51 * exposed + 0.03) / (exposed * (2.43 * exposed + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 	let luminance = max(dot(exposed, LUMA), 0.0001);
 	let compressed = clamp(exposed / (1.0 + luminance * 0.68), vec3f(0.0), vec3f(1.0));
