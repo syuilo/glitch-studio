@@ -1,16 +1,17 @@
 import { srgbToLinearSrgb } from '@gs/shared/color-space.ts';
+import { createDefaultParameterBinding } from '@gs/shared/parameter/parameter-default.ts';
+import definition from '../src/fx/chromeDrapery/_def_.ts';
 import { check, near, withGpu } from './native-effect-gpu-fixture.mjs';
 
 const frameZero = { time: 0, timeDelta: 0 };
 const defaultResolution = { width: 52, height: 36 };
 const defaultExposure = Math.log2(0.70);
 const literal = value => ({ inputSource: 'literal', value });
-const lightColorParameters = [
-	'cobaltSectorColor', 'cyanSectorColor', 'tealSectorColor', 'goldSectorColor',
-	'amberSectorColor', 'redSectorColor', 'crimsonSectorColor', 'violetSectorColor',
-	'goldSpotColor', 'cyanSpotColor', 'redSpotColor',
-	'silverStripColor', 'warmGlintColor', 'paleGlintColor',
-];
+const lightArrayIds = ['colorSectors', 'spotHighlights', 'stripHighlights'];
+
+function lightBinding(id, elements) {
+	return createDefaultParameterBinding({ dataType: definition.paramDefs[id].dataType, defaultValue: elements });
+}
 
 function samePixels(actual, expected, reason) {
 	check(actual.length === expected.length && actual.every((value, index) => value === expected[index]), reason);
@@ -72,24 +73,50 @@ export async function run() {
 				}
 			}
 
-			// 色領域・スポット・帯状ライトをすべて黒にすると、周囲の色を混ぜる帯からも光が残らない。
-			// 各パラメータから単独で光を出し、defaultValueだけ変わって実際の描画に反映されない漏れを検出する。
+			// 配列が空なら、既定の照明や周囲の色を混ぜる帯が描画に残らない。
+			// 単独の照明を追加して、全プロファイルで設定したRGBだけが反射に現れることを確認する。
 			const unlitParams = {
-				...Object.fromEntries(lightColorParameters.map(name => [name, literal([0, 0, 0, 1])])),
+				...Object.fromEntries(lightArrayIds.map(id => [id, literal([])])),
 				toneMapping: literal('hdr'),
 			};
 			const unlit = await draw(await place(unlitParams));
-			check(unlit.every((value, index) => index % 4 === 3 || value === 0), 'black lights leave zero HDR radiance');
-			for (const name of lightColorParameters) {
-				const lit = await draw(await place({ ...unlitParams, [name]: literal([2, 0, 0, 1]) }));
-				check(lit.some((value, index) => index % 4 === 0 && value > 0.002), name + ' emits light');
-				check(lit.every((value, index) => index % 4 === 0 || index % 4 === 3 || value === 0), name + ' uses its selected RGB components');
+			check(unlit.every((value, index) => index % 4 === 3 || value === 0), 'empty light arrays leave zero HDR radiance');
+			for (const id of lightArrayIds) {
+				const defaultLights = definition.paramDefs[id].defaultValue;
+				for (const light of defaultLights) {
+					const lit = await draw(await place({ ...unlitParams, [id]: lightBinding(id, [{ ...light, color: [2, 0, 0, 1] }]) }));
+					check(lit.some((value, index) => index % 4 === 0 && value > 0.002), id + ' emits light');
+					check(lit.every((value, index) => index % 4 === 0 || index % 4 === 3 || value === 0), id + ' uses its selected RGB components');
+				}
+				// 他の照明を既定値で描画し、1種類の方位角だけを編集して映り込みが変わるか比較する。
+				const [first, ...remaining] = defaultLights;
+				const moved = await draw(await place({
+					toneMapping: literal('hdr'),
+					[id]: lightBinding(id, [{ ...first, azimuth: first.azimuth + 0.125 }, ...remaining]),
+				}));
+				check(moved.some((value, index) => Math.abs(value - hdr[index]) > 0.05), id + ' changes highlights when a light moves');
 			}
 
+			// 上限の灯数まで詰めると、最後尾の帯状ライトもGPUへ正しく渡る。
+			const fullParams = { toneMapping: literal('hdr') };
+			for (const id of lightArrayIds) {
+				const { defaultValue, maxElements } = definition.paramDefs[id];
+				const muted = Array.from({ length: maxElements }, (_, index) => ({
+					...defaultValue[index % defaultValue.length], intensity: 0,
+				}));
+				if (id === 'stripHighlights') muted[muted.length - 1] = { ...defaultValue[2], color: [2, 0, 0, 1] };
+				fullParams[id] = lightBinding(id, muted);
+			}
+			const full = await draw(await place(fullParams));
+			check(full.some((value, index) => index % 4 === 0 && value > 0.002), 'last strip at full capacity emits light');
+			check(full.every((value, index) => index % 4 === 0 || index % 4 === 3 || value === 0), 'zero intensity turns the other lights off');
+
 			// 描画を作り直さずに照明色が変わることと、発光のRGBがHDRの符号を保持することを確認する。
+			const animatedSectors = lightBinding('colorSectors', [definition.paramDefs.colorSectors.defaultValue[0]]);
+			animatedSectors.value[0].binding.value.color = { inputSource: 'expression', expression: '[2 - TIME, TIME, -0.25, 0]' };
 			const animatedLight = await place({
 				...unlitParams,
-				cobaltSectorColor: { inputSource: 'expression', expression: '[2 - TIME, TIME, -0.25, 0]' },
+				colorSectors: animatedSectors,
 			});
 			const redLight = await draw(animatedLight);
 			check(redLight.some((value, index) => index % 4 === 0 && value > 0.002), 'light RGB drives emission at alpha zero');

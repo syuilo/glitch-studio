@@ -1,11 +1,32 @@
-import type { LinearSrgbColor } from '@gs/shared/color-space.ts';
 import { defineNativeEffect } from '@gs/subsystems_effect_shared/effect-definition.ts';
+import {
+	DEFAULT_COLOR_SECTORS, DEFAULT_SPOT_HIGHLIGHTS, DEFAULT_STRIP_HIGHLIGHTS,
+	MAXIMUM_COLOR_SECTORS, MAXIMUM_SPOT_HIGHLIGHTS, MAXIMUM_STRIP_HIGHLIGHTS,
+	MINIMUM_SPOT_SPREAD, MAXIMUM_SPOT_SPREAD, MINIMUM_STRIP_WIDTH, MINIMUM_STRIP_LENGTH, STRIP_PROFILES,
+	type StudioColorSector, type StudioSpotHighlight, type StudioStripHighlight,
+} from './studio-light-settings.ts';
 
 const TAU = 2 * Math.PI;
 
-function defineLightColor(label: string, defaultValue: LinearSrgbColor) {
-	return { dataType: { kind: 'color' as const }, ui: { label, control: {} }, defaultValue };
-}
+const lightDataFields = {
+	azimuth: { kind: 'scalar' }, elevation: { kind: 'scalar' }, color: { kind: 'color' }, intensity: { kind: 'scalar' },
+} as const;
+const angleControl = { controlType: 'angle', step: 1 / 360 } as const;
+const lightUiFields = {
+	azimuth: { label: 'Azimuth', control: angleControl },
+	elevation: { label: 'Elevation (turns)', control: { controlType: 'range', min: -0.25, max: 0.25, step: 1 / 360 } },
+	color: { label: 'Color', control: {} },
+	intensity: { label: 'Intensity', control: { controlType: 'number', min: 0, step: 0.05 } },
+} as const;
+const newColorSector: StudioColorSector = { azimuth: 0, elevation: 0, color: [1, 1, 1, 1], intensity: 1 };
+const newSpotHighlight: StudioSpotHighlight = { ...newColorSector, spread: 1 / 18, crestEmphasis: 0.55 };
+const newStripHighlight: StudioStripHighlight = { ...newColorSector, profile: 'softbox', roll: 0, width: 0.08, length: 0.86 };
+const lightFieldDefaults = {
+	azimuth: { defaultValue: newColorSector.azimuth },
+	elevation: { defaultValue: newColorSector.elevation },
+	color: { defaultValue: newColorSector.color },
+	intensity: { defaultValue: newColorSector.intensity },
+};
 
 export default defineNativeEffect({
 	displayName: 'Chrome Drapery',
@@ -68,20 +89,52 @@ export default defineNativeEffect({
 			ui: { label: 'Iridescence', control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
 			defaultValue: 0.28,
 		},
-		cobaltSectorColor: defineLightColor('Cobalt Sector', [0.02, 0.48, 3.45, 1]),
-		cyanSectorColor: defineLightColor('Cyan Sector', [0.00, 2.55, 4.10, 1]),
-		tealSectorColor: defineLightColor('Teal Sector', [0.00, 2.15, 3.10, 1]),
-		goldSectorColor: defineLightColor('Gold Sector', [5.06, 1.705, 0.044, 1]),
-		amberSectorColor: defineLightColor('Amber Sector', [4.40, 2.255, 0.066, 1]),
-		redSectorColor: defineLightColor('Red Sector', [4.20, 0.06, 0.14, 1]),
-		crimsonSectorColor: defineLightColor('Crimson Sector', [4.80, 0.10, 0.16, 1]),
-		violetSectorColor: defineLightColor('Violet Sector', [0.60, 0.08, 2.95, 1]),
-		goldSpotColor: defineLightColor('Gold Spot', [7.50, 4.80, 0.65, 1]),
-		cyanSpotColor: defineLightColor('Cyan Spot', [0.25, 3.40, 4.80, 1]),
-		redSpotColor: defineLightColor('Red Spot', [4.80, 0.18, 0.22, 1]),
-		silverStripColor: defineLightColor('Silver Strip', [1.10, 1.65, 2.75, 1]),
-		warmGlintColor: defineLightColor('Warm Glint', [1.00, 0.72, 0.22, 1]),
-		paleGlintColor: defineLightColor('Pale Glint', [0.95, 0.82, 0.45, 1]),
+		colorSectors: {
+			dataType: { kind: 'array', elementType: { kind: 'struct', fields: lightDataFields } },
+			ui: { label: 'Color Sectors', control: { element: { defaultExpanded: false, fields: lightUiFields } } },
+			maxElements: MAXIMUM_COLOR_SECTORS,
+			defaultValue: DEFAULT_COLOR_SECTORS,
+			element: { defaultValue: newColorSector, fields: lightFieldDefaults },
+		},
+		spotHighlights: {
+			dataType: { kind: 'array', elementType: { kind: 'struct', fields: {
+				...lightDataFields, spread: { kind: 'scalar' }, crestEmphasis: { kind: 'scalar' },
+			} } },
+			ui: { label: 'Spot Highlights', control: { element: { defaultExpanded: false, fields: {
+				...lightUiFields,
+				spread: { label: 'Spread (turns)', control: { controlType: 'range', min: MINIMUM_SPOT_SPREAD, max: MAXIMUM_SPOT_SPREAD, step: 1 / 360 } },
+				crestEmphasis: { label: 'Crest Emphasis', isAdvanced: true, control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
+			} } } },
+			maxElements: MAXIMUM_SPOT_HIGHLIGHTS,
+			defaultValue: DEFAULT_SPOT_HIGHLIGHTS,
+			element: { defaultValue: newSpotHighlight, fields: {
+				...lightFieldDefaults,
+				spread: { defaultValue: newSpotHighlight.spread },
+				crestEmphasis: { defaultValue: newSpotHighlight.crestEmphasis },
+			} },
+		},
+		stripHighlights: {
+			dataType: { kind: 'array', elementType: { kind: 'struct', fields: {
+				...lightDataFields, profile: { kind: 'enum', options: STRIP_PROFILES },
+				roll: { kind: 'scalar' }, width: { kind: 'scalar' }, length: { kind: 'scalar' },
+			} } },
+			ui: { label: 'Strip Highlights', control: { element: { defaultExpanded: false, fields: {
+				...lightUiFields,
+				profile: { label: 'Profile', control: { labels: { softbox: 'Softbox', glint: 'Glint', fineGlint: 'Fine Glint' } } },
+				roll: { label: 'Roll', control: angleControl },
+				width: { label: 'Width', control: { controlType: 'range', min: MINIMUM_STRIP_WIDTH, max: 1, step: 0.001 } },
+				length: { label: 'Length', control: { controlType: 'range', min: MINIMUM_STRIP_LENGTH, max: 1, step: 0.01 } },
+			} } } },
+			maxElements: MAXIMUM_STRIP_HIGHLIGHTS,
+			defaultValue: DEFAULT_STRIP_HIGHLIGHTS,
+			element: { defaultValue: newStripHighlight, fields: {
+				...lightFieldDefaults,
+				profile: { defaultValue: newStripHighlight.profile },
+				roll: { defaultValue: newStripHighlight.roll },
+				width: { defaultValue: newStripHighlight.width },
+				length: { defaultValue: newStripHighlight.length },
+			} },
+		},
 		exposure: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Exposure (EV)', control: { controlType: 'range', min: -8, max: 8, step: 0.1 } },
@@ -104,14 +157,7 @@ export default defineNativeEffect({
 			{ type: 'section', id: 'camera', label: 'Camera', children: ['cameraTilt', 'zoom', 'sizeReference'] },
 			{ type: 'section', id: 'shading', label: 'Shading', children: [
 				'studioRotation', 'roughness', 'iridescence',
-				{ type: 'section', id: 'studioColors', label: 'Studio Colors', defaultExpanded: false, children: [
-					{ type: 'section', id: 'colorSectors', label: 'Color Sectors', children: [
-						'cobaltSectorColor', 'cyanSectorColor', 'tealSectorColor', 'goldSectorColor',
-						'amberSectorColor', 'redSectorColor', 'crimsonSectorColor', 'violetSectorColor',
-					] },
-					{ type: 'section', id: 'spotHighlights', label: 'Spot Highlights', children: ['goldSpotColor', 'cyanSpotColor', 'redSpotColor'] },
-					{ type: 'section', id: 'stripHighlights', label: 'Strip Highlights', children: ['silverStripColor', 'warmGlintColor', 'paleGlintColor'] },
-				] },
+				{ type: 'section', id: 'studioLights', label: 'Studio Lights', defaultExpanded: false, children: ['colorSectors', 'spotHighlights', 'stripHighlights'] },
 			] },
 			{ type: 'section', id: 'output', label: 'Output', children: ['exposure', 'toneMapping', 'quality'] },
 		],

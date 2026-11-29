@@ -1,10 +1,11 @@
-import type { LinearSrgbColor } from '@gs/shared/color-space.ts';
 import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { getSizeReferenceLength } from '@gs/shared/size-reference.ts';
 import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/effect-instance.ts';
 import { createFullscreenEffect } from '../../fullscreen-effect.ts';
+import { bindParameterValues } from '../../multipass.ts';
 import definition from './_def_.ts';
 import code, { uniforms as shaderUniforms } from './shader.shader.ts?shader';
+import { getStudioLightUniforms } from './studio-light-uniforms.ts';
 
 const TAU = 2 * Math.PI;
 const FLOW_SPEED = 0.45;
@@ -21,14 +22,12 @@ function limitToRange(value: number, parameter: { ui: { control: { min: number; 
 	return Math.min(max, Math.max(min, value));
 }
 
-function getGlintPaletteScale(color: LinearSrgbColor, referenceColor: LinearSrgbColor): [number, number, number] {
-	// 周囲の照明から混ざる成分にも色の変更を反映し、黒にした帯の発光が0になるようにする。
-	return [color[0] / referenceColor[0], color[1] / referenceColor[1], color[2] / referenceColor[2]];
-}
-
 const implementation: NativeEffectImplementation<typeof definition.paramDefs> = {
 	init(context) {
 		const { device, resolution, inputs } = context;
+		const studioLights = bindParameterValues({
+			colorSectors: inputs.colorSectors, spotHighlights: inputs.spotHighlights, stripHighlights: inputs.stripHighlights,
+		});
 		const uniformValues = createShaderBuffer(shaderUniforms.uniforms);
 		const uniformBuffer = device.createBuffer({ size: uniformValues.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 		const uniformLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] });
@@ -48,8 +47,6 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 				const pitch = -yaw * 0.55;
 				const zoom = limitToRange(inputs.zoom.value, paramDefs.zoom);
 				const framingLength = getSizeReferenceLength(inputs.sizeReference.value, resolution) * zoom;
-				const warmGlintColor = inputs.warmGlintColor.value;
-				const paleGlintColor = inputs.paleGlintColor.value;
 				uniformValues.set({
 					// 位相速度はすべて0.01の整数倍。共通周期で折り返して、長時間でもf32の位相精度を保つ。
 					flowTime: (inputs.time.value * FLOW_SPEED) % (100 * TAU),
@@ -66,18 +63,7 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 					inverseFramingLength: 1 / framingLength,
 					// スタジオの回転を、照明を引く座標への逆回転として適用する。
 					studioRotation: rotationFactors(-inputs.studioRotation.value),
-					sectorColors: [
-						inputs.cobaltSectorColor.value, inputs.cyanSectorColor.value, inputs.tealSectorColor.value, inputs.goldSectorColor.value,
-						inputs.amberSectorColor.value, inputs.redSectorColor.value, inputs.crimsonSectorColor.value, inputs.violetSectorColor.value,
-					],
-					goldSpotColor: inputs.goldSpotColor.value,
-					cyanSpotColor: inputs.cyanSpotColor.value,
-					redSpotColor: inputs.redSpotColor.value,
-					silverStripColor: inputs.silverStripColor.value,
-					warmGlintColor,
-					paleGlintColor,
-					warmGlintPaletteScale: getGlintPaletteScale(warmGlintColor, paramDefs.warmGlintColor.defaultValue),
-					paleGlintPaletteScale: getGlintPaletteScale(paleGlintColor, paramDefs.paleGlintColor.defaultValue),
+					...getStudioLightUniforms(studioLights),
 					roughness: limitToRange(inputs.roughness.value, paramDefs.roughness),
 					iridescence: limitToRange(inputs.iridescence.value, paramDefs.iridescence),
 					exposureMultiplier: 2 ** limitToRange(inputs.exposure.value, paramDefs.exposure),
