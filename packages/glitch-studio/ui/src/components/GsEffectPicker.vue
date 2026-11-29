@@ -314,7 +314,7 @@ function choose(key: string, effect: EffectChoice) {
 .rightArea {
 	flex: 0.7;
 	min-width: 0;
-	overflow: auto;
+	overflow-y: scroll;
 }
 
 .typeFilters {
