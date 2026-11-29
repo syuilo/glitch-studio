@@ -1,0 +1,107 @@
+import { srgbToLinearSrgb } from '@gs/shared/color-space.ts';
+import { check, near, withGpu } from './native-effect-gpu-fixture.mjs';
+
+const frameZero = { time: 0, timeDelta: 0 };
+const defaultResolution = { width: 52, height: 36 };
+const defaultExposure = Math.log2(0.70);
+const literal = value => ({ inputSource: 'literal', value });
+
+function samePixels(actual, expected, reason) {
+	check(actual.length === expected.length && actual.every((value, index) => value === expected[index]), reason);
+}
+
+function expectedStudioColor(exposed) {
+	const luminance = ([red, green, blue]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+	const clampUnit = value => Math.max(0, Math.min(1, value));
+	const compression = 1 + Math.max(luminance(exposed), 0.0001) * 0.68;
+	const mixed = exposed.map(value => {
+		const aces = value * (2.51 * value + 0.03) / (value * (2.43 * value + 0.59) + 0.14);
+		return 0.64 * clampUnit(aces) + 0.36 * clampUnit(value / compression);
+	});
+	const gray = luminance(mixed);
+	const display = mixed.map(channel => {
+		const gamma = Math.pow(clampUnit(gray + (channel - gray) * 1.16), 1 / 2.2);
+		const t = clampUnit((gamma + 0.012) / 1.024);
+		return t * t * (3 - 2 * t);
+	});
+	return srgbToLinearSrgb([...display, 1]);
+}
+
+export async function run() {
+	await withGpu(async ({ create, render, read }) => {
+		const effectSource = { type: 'nativeEffect', id: 'chromeDrapery' };
+		const placements = [];
+		async function place(params = {}, resolution = defaultResolution, tiling = { mode: 'disabled' }) {
+			const instance = await create(effectSource, ['output'], {}, { params, resolution, tiling });
+			placements.push(instance);
+			return instance;
+		}
+
+		async function pixels(instance) {
+			const { texture } = instance.outputs.get('output');
+			check(texture.format === 'rgba16float', 'Chrome Drapery uses the linear color texture format');
+			const values = await read(texture);
+			check(values.every((value, index) => index % 4 === 3 ? value === 1 : Number.isFinite(value) && value >= 0), 'finite nonnegative color and opaque alpha');
+			return values;
+		}
+
+		async function draw(instance, frame = frameZero) {
+			await instance.prepare(frame);
+			render(instance, frame);
+			return pixels(instance);
+		}
+
+		try {
+			const defaults = await place();
+			const studio = await draw(defaults);
+			const hdr = await draw(await place({ toneMapping: literal('hdr') }));
+			const brighter = await draw(await place({ toneMapping: literal('hdr'), exposure: literal(defaultExposure + 1) }));
+			check(hdr.some((value, index) => index % 4 !== 3 && value > 1), 'HDR preserves highlights above reference white');
+			for (let rgba = 0; rgba < hdr.length; rgba += 4) {
+				const expectedStudio = expectedStudioColor(hdr.subarray(rgba, rgba + 3));
+				for (let channel = 0; channel < 3; channel++) {
+					const index = rgba + channel;
+					near(studio[index], expectedStudio[channel], 'Studio writes linear light', 0.004);
+					near(brighter[index], hdr[index] * 2, 'a one-stop increase doubles HDR radiance', 0.002);
+				}
+			}
+
+			// Timeを明示したときだけひだが動き、同じ時刻に戻れば違うtimeDeltaでも画素が一致する。
+			samePixels(await draw(defaults, { time: 7, timeDelta: 1000 / 24 }), studio, 'literal Time holds the default pose');
+			const animated = await place({ time: { inputSource: 'expression', expression: 'TIME' } });
+			const later = await draw(animated, { time: 7, timeDelta: 1000 / 60 });
+			check(later.some((value, index) => Math.abs(value - studio[index]) > 0.10), 'TIME changes the folds');
+			samePixels(await draw(animated, { time: 0, timeDelta: -1000 / 24 }), studio, 'seeking restores the same folds and highlights');
+
+			// 奇数幅のタイル境界を2×2の微分グループがまたぐ場合も、全画面描画と同じ値を出す。
+			const highParams = { quality: literal('high') };
+			const high = await draw(await place(highParams));
+			check(high.some((value, index) => Math.abs(value - studio[index]) > 0.002), 'High adds samples to Standard');
+			const tiled = await place(highParams, defaultResolution, { mode: 'manual', tileSize: 11 });
+			await tiled.prepare(frameZero);
+			await tiled.renderTiled(frameZero);
+			samePixels(await pixels(tiled), high, 'odd-sized tiles preserve screen coordinates and derivatives');
+
+			// 解像度の共通領域は長辺を維持すれば同じ画角で描ける。Short Sideでも縦横に同じ基準を使う。
+			const squareLongSide = await draw(await place({}, { width: 52, height: 52 }));
+			const cropStart = 8 * defaultResolution.width * 4;
+			samePixels(squareLongSide.subarray(cropStart, cropStart + studio.length), studio, 'Long Side keeps the framing under vertical crop');
+			const squareShortSide = await draw(await place({}, { width: 36, height: 36 }));
+			const wideShortSide = await draw(await place({ sizeReference: literal('shortSide') }));
+			for (let row = 0; row < 36; row++) {
+				const squareRow = row * 36 * 4;
+				const wideRow = (row * 52 + 8) * 4;
+				samePixels(wideShortSide.subarray(wideRow, wideRow + 36 * 4), squareShortSide.subarray(squareRow, squareRow + 36 * 4),
+					'Short Side maintains isotropic framing');
+			}
+
+			// 奥行き0でも法線・頂部のマスクは有限で、時刻による形状変化は消える。
+			const flat = await place({ foldDepth: literal(0), time: { inputSource: 'expression', expression: 'TIME' } });
+			const flatStill = await draw(flat);
+			check(flatStill.some((value, index) => Math.abs(value - studio[index]) > 0.10), 'zero Fold Depth flattens the surface');
+			samePixels(await draw(flat, { time: 7, timeDelta: 1000 / 30 }), flatStill, 'a flat surface does not move');
+		} finally {
+			for (const instance of placements) instance.dispose();
+		}
+	});
+}
