@@ -8,5 +8,6 @@ import { runEffectGpuTest } from './run-effect-gpu-test.mjs';
 // 光源サイズを変えたときは釉薬の反射が集まり、拡散光の画素は一致する。
 // 天窓の直射を受けた床は、釉薬のある壁タイルにも映り込む。
 // 天窓の間接光はSeedごとに1回計算し、初回フレームが送信されなかった場合は作り直す。
+// 大部屋と水没通路は区画境界をまたぐ。アーチより高いレイと水面下のレイを通し、境界に偽の壁がないことを確認する。
 test('ray marches the seeded Poolrooms with deterministic seeking, tiling, and controllable lighting', { skip: process.env.CHROME_PATH == null }, () =>
 	runEffectGpuTest(new URL('./helpers/poolrooms-gpu.ts', import.meta.url), 'run'));

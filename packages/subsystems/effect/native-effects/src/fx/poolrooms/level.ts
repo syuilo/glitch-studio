@@ -22,6 +22,9 @@ type Room = {
 	skylightStrength: number;
 	skylightCenter: Point;
 	lightSlope: Point;
+	centerOffset: Point;
+	joinedDoor: number;
+	floodedDoors: number;
 };
 type PathSection = { startDistance: number; endDistance: number } & (
 	| { kind: 'line'; start: Point; direction: Point }
@@ -31,6 +34,7 @@ type PathSection = { startDistance: number; endDistance: number } & (
 const emptyRoom: Room = {
 	halfExtent: [0, 0], ceiling: 0, doors: 0, poolHalfExtent: [0, 0], pillarRadius: 0,
 	skylightStrength: 0, skylightCenter: [0, 0], lightSlope: [0, 0],
+	centerOffset: [0, 0], joinedDoor: 0, floodedDoors: 0,
 };
 
 const directions = [
@@ -46,6 +50,60 @@ function roomIndex([x, z]: Point): number {
 
 function insideGrid([x, z]: Point): boolean {
 	return x >= 0 && z >= 0 && x < GRID_SIZE && z < GRID_SIZE;
+}
+
+function directionBetween(from: Point, to: Point) {
+	return directions.find(({ x, z }) => to[0] - from[0] === x && to[1] - from[1] === z)!;
+}
+
+function createLargeRoom(rooms: Room[], first: Point, second: Point, mainPool: boolean, random: () => number) {
+	const direction = directionBetween(first, second);
+	const longHalfExtent = 0.85 + 0.07 * random();
+	const shortHalfExtent = 0.39 + 0.064 * random();
+	const halfExtent: Point = direction.x === 0 ? [shortHalfExtent, longHalfExtent] : [longHalfExtent, shortHalfExtent];
+	const hasPool = mainPool || random() < 0.52;
+	const hasSkylight = mainPool || random() < 0.49;
+	const ceiling = 0.67 + 0.20 * random();
+	const apertureAlong = 0.19 + 0.16 * random();
+	const angle = Math.atan2(direction.z, direction.x) + (random() - 0.5) * Math.PI;
+	const sharedRoom: Room = {
+		...emptyRoom,
+		halfExtent, ceiling,
+		poolHalfExtent: hasPool ? [halfExtent[0] - 0.114, halfExtent[1] - 0.104] : [0, 0],
+		pillarRadius: hasSkylight ? 0 : 0.040,
+		skylightStrength: hasSkylight ? 1.10 + 0.42 * random() : 0,
+		skylightCenter: [direction.x * apertureAlong, direction.z * apertureAlong],
+		lightSlope: [0.37 * Math.cos(angle), 0.37 * Math.sin(angle)],
+	};
+	const firstIndex = roomIndex(first);
+	const secondIndex = roomIndex(second);
+	// 物理的には同じ長方形の部屋を両方の区画で読む。外側の通路は各区画の中心に接続したままにする。
+	rooms[firstIndex] = { ...sharedRoom, doors: rooms[firstIndex].doors, floodedDoors: rooms[firstIndex].floodedDoors,
+		joinedDoor: direction.door, centerOffset: [direction.x * 0.5, direction.z * 0.5] };
+	rooms[secondIndex] = { ...sharedRoom, doors: rooms[secondIndex].doors, floodedDoors: rooms[secondIndex].floodedDoors,
+		joinedDoor: direction.opposite, centerOffset: [-direction.x * 0.5, -direction.z * 0.5] };
+}
+
+function addRoomAndCorridorVariations(rooms: Room[], route: readonly Point[], random: () => number) {
+	const largePoolIndex = 2 + Math.floor(random() * 2);
+	createLargeRoom(rooms, route[largePoolIndex], route[largePoolIndex + 1], true, random);
+
+	// 広いプール室の出口から複数の通路を続けて水没させる。開口を挟む両側に水域を設定する。
+	const floodStart = largePoolIndex + 1;
+	const floodEnd = Math.min(floodStart + 2 + Math.floor(random() * 2), route.length - 1);
+	for (let index = floodStart; index < floodEnd; index++) {
+		const first = route[index];
+		const second = route[index + 1];
+		const direction = directionBetween(first, second);
+		rooms[roomIndex(first)].floodedDoors |= direction.door;
+		rooms[roomIndex(second)].floodedDoors |= direction.opposite;
+	}
+
+	const galleryChoices = route.length - floodEnd - 2;
+	if (galleryChoices > 0) {
+		const galleryIndex = floodEnd + 1 + Math.floor(random() * galleryChoices);
+		createLargeRoom(rooms, route[galleryIndex], route[galleryIndex + 1], false, random);
+	}
 }
 
 function buildCameraPath(route: readonly Point[]) {
@@ -125,7 +183,7 @@ export function generatePoolroomsLevel(seedValue: number) {
 	const doors = new Uint32Array(GRID_SIZE * GRID_SIZE);
 
 	function connect(from: Point, to: Point) {
-		const direction = directions.find(({ x, z }) => to[0] - from[0] === x && to[1] - from[1] === z)!;
+		const direction = directionBetween(from, to);
 		doors[roomIndex(from)] |= direction.door;
 		doors[roomIndex(to)] |= direction.opposite;
 	}
@@ -182,6 +240,7 @@ export function generatePoolroomsLevel(seedValue: number) {
 			? [0.31 * startIncoming[0] - 0.16 * startIncoming[1], 0.31 * startIncoming[1] + 0.16 * startIncoming[0]]
 			: [0.36 * Math.cos(angle), 0.36 * Math.sin(angle)];
 		rooms[index] = {
+			...emptyRoom,
 			halfExtent, ceiling, doors: doors[index],
 			poolHalfExtent: hasPool ? [halfExtent[0] - 0.085, halfExtent[1] - 0.085] : [0, 0],
 			// 天窓のある部屋では水面から開口までの見通しを確保し、その間を通る反射光を近似する。
@@ -190,6 +249,7 @@ export function generatePoolroomsLevel(seedValue: number) {
 			skylightCenter, lightSlope,
 		};
 	}
+	addRoomAndCorridorVariations(rooms, route, random);
 	return { rooms, cameraPath: buildCameraPath(route) };
 }
 

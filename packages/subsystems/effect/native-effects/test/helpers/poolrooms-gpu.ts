@@ -1,8 +1,11 @@
 import vertexCode from '@gs/shared/gpu/vertex.wgsl?raw';
+import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { createEffectInstance } from '@gs/subsystems_effect_renderer/create-effect-instance.ts';
 import type { NativeParameterValues } from '../../src/multipass.ts';
 import definition from '../../src/fx/poolrooms/_def_.ts';
 import implementation from '../../src/fx/poolrooms/_impl_.ts';
+import { DOOR_NEGATIVE_X, DOOR_NEGATIVE_Z, DOOR_POSITIVE_X, DOOR_POSITIVE_Z, generatePoolroomsLevel, GRID_SIZE } from '../../src/fx/poolrooms/level.ts';
+import shader, { uniforms } from '../../src/fx/poolrooms/poolrooms.shader.ts?shader';
 import { createTestInputs, nativeEffectProbe } from './native-effect-probe.ts';
 
 type Parameters = NativeParameterValues<typeof definition.paramDefs>;
@@ -10,6 +13,73 @@ const probe = nativeEffectProbe(definition, implementation);
 
 function assert(condition: boolean, message: string) {
 	if (!condition) throw new Error(message);
+}
+
+async function verifyGeometryAcrossCells(device: GPUDevice) {
+	const { rooms } = generatePoolroomsLevel(0);
+	const directions = [[1, 0, DOOR_POSITIVE_X], [-1, 0, DOOR_NEGATIVE_X], [0, 1, DOOR_POSITIVE_Z], [0, -1, DOOR_NEGATIVE_Z]];
+	const hallIndex = rooms.findIndex(room => room.joinedDoor !== 0 && room.poolHalfExtent[0] > 0);
+	const [hallX, hallZ] = directions.find(([, , door]) => door === rooms[hallIndex].joinedDoor)!;
+	const hallLength = 0.5 + rooms[hallIndex].halfExtent[hallX !== 0 ? 0 : 1];
+
+	const corridorIndex = rooms.findIndex((room, index) => room.joinedDoor === 0 && directions.some(([x, z, door]) =>
+		(room.floodedDoors & door) !== 0 && rooms[index + x + z * GRID_SIZE].joinedDoor === 0));
+	const [wetX, wetZ] = directions.find(([x, z, door]) => (rooms[corridorIndex].floodedDoors & door) !== 0
+		&& rooms[corridorIndex + x + z * GRID_SIZE].joinedDoor === 0)!;
+	const wetOriginX = corridorIndex % GRID_SIZE + 0.5 + wetX * 0.44;
+	const wetOriginZ = Math.floor(corridorIndex / GRID_SIZE) + 0.5 + wetZ * 0.44;
+	const receiverCell = corridorIndex + wetX + wetZ * GRID_SIZE;
+	const module = device.createShaderModule({ code: shader + /* wgsl */ `
+@group(0) @binding(4) var<storage, read_write> samples: array<vec4f>;
+@compute @workgroup_size(1)
+fn verifyGeometry() {
+	// 通路のアーチより高い位置から、大部屋を区画境界越しに見通す。
+	let hall = traceScene(vec3f(${hallIndex % GRID_SIZE + 0.5}, 0.53, ${Math.floor(hallIndex / GRID_SIZE) + 0.5}),
+		vec3f(${hallX}, 0.0, ${hallZ}), 2.1, 96u, false, false);
+	let above = vec3f(${wetOriginX}, 0.11, ${wetOriginZ});
+	let direction = normalize(vec3f(${wetX}, -0.6, ${wetZ}));
+	let water = traceScene(above, direction, 0.45, 96u, true, false);
+	let surface = above + direction * water.distance;
+	let bottom = traceScene(surface, -UP, 0.4, 48u, false, false);
+	let crossing = traceScene(vec3f(${wetOriginX}, -0.066, ${wetOriginZ}),
+		vec3f(${wetX}, 0.0, ${wetZ}), 0.20, 96u, false, false);
+	samples[0] = vec4f(f32(hall.surface), hall.distance, f32(water.surface), f32(water.cell.x + water.cell.y * GRID_SIZE));
+	samples[1] = vec4f(surface.y, f32(bottom.surface), surface.y - bottom.distance, select(-1.0, crossing.distance, crossing.surface == MISS));
+}
+` });
+	const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'verifyGeometry' } });
+	const values = createShaderBuffer(uniforms.level);
+	values.set({ rooms });
+	const levelBuffer = device.createBuffer({ size: values.arrayBuffer.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+	const results = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+	const readback = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+	try {
+		device.queue.writeBuffer(levelBuffer, 0, values.arrayBuffer);
+		const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+			{ binding: 1, resource: { buffer: levelBuffer } },
+			{ binding: 4, resource: { buffer: results } },
+		] });
+		const encoder = device.createCommandEncoder();
+		const pass = encoder.beginComputePass();
+		pass.setPipeline(pipeline);
+		pass.setBindGroup(0, bindGroup);
+		pass.dispatchWorkgroups(1);
+		pass.end();
+		encoder.copyBufferToBuffer(results, 0, readback, 0, 32);
+		device.queue.submit([encoder.finish()]);
+		await readback.mapAsync(GPUMapMode.READ);
+		const [hallHit, hallDistance, waterHit, waterCell, waterLevel, bottomHit, bottomLevel, crossingDistance] =
+			new Float32Array(readback.getMappedRange());
+		readback.unmap();
+		assert(hallHit === 1 && Math.abs(hallDistance - hallLength) < 0.004, 'the tall room is open across the cell boundary');
+		assert(waterHit === 2 && waterCell === receiverCell && Math.abs(waterLevel + 0.014) < 0.001, 'the ray sees water on the other side of the corridor');
+		assert(bottomHit === 1 && Math.abs(bottomLevel + 0.118) < 0.004, 'the flooded corridor has a submerged floor');
+		assert(Math.abs(crossingDistance - 0.20) < 0.001, 'the flooded corridor has no submerged wall at the cell boundary');
+	} finally {
+		levelBuffer.destroy();
+		results.destroy();
+		readback.destroy();
+	}
 }
 
 export async function run() {
@@ -178,6 +248,7 @@ export async function run() {
 		const matteSmallSource = await render(tileTime, { ...flashlightOnly, tileGloss: 0, flashlightSourceSize: 0 });
 		const matteLargeSource = await render(tileTime, { ...flashlightOnly, tileGloss: 0, flashlightSourceSize: 1 });
 		assert(changed(matteSmallSource, matteLargeSource, 0) === 0, 'flashlight source size preserves diffuse illumination');
+		await verifyGeometryAcrossCells(device);
 		assert(errors.length === 0, errors.join('\n'));
 	} finally {
 		for (const dispose of disposers) dispose();

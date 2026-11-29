@@ -21,6 +21,14 @@ fn firstProbeIndex(cell: vec2i) -> u32 {
 	return PROBES_PER_ROOM * u32(cell.x + cell.y * GRID_SIZE);
 }
 
+fn roomProbeOwner(room: Room, cell: vec2i) -> vec2i {
+	return cell + vec2i(2.0 * min(room.centerOffset, vec2f(0.0)));
+}
+
+fn roomProbeUpperHeight(room: Room) -> f32 {
+	return select(PROBE_HEIGHT_HIGH, 0.48 * room.ceiling, room.joinedDoor != 0u);
+}
+
 fn incomingAtProbe(index: u32, normal: vec3f) -> vec3f {
 	let probe = irradianceProbes[index];
 	return max(vec3f(0.0), probe.average.rgb
@@ -35,9 +43,8 @@ fn interpolateRoomProbes(index: u32, normal: vec3f, position: vec2f) -> vec3f {
 
 fn indirectLightAt(room: Room, cell: vec2i, local: vec3f, normal: vec3f) -> vec3f {
 	if (frame.lightIntensity <= 0.0) { return INDIRECT_FLOOR; }
-	let betweenHeights = clamp((local.y - PROBE_HEIGHT_LOW) / (PROBE_HEIGHT_HIGH - PROBE_HEIGHT_LOW), 0.0, 1.0);
-	let roomPosition = clamp(0.5 + local.xz / (2.0 * PROBE_ROOM_SPREAD * room.halfExtent), vec2f(0.0), vec2f(1.0));
-	let first = firstProbeIndex(cell);
+	let roomPosition = clamp(0.5 + (local.xz - room.centerOffset) / (2.0 * PROBE_ROOM_SPREAD * room.halfExtent), vec2f(0.0), vec2f(1.0));
+	let first = firstProbeIndex(roomProbeOwner(room, cell));
 	let alongX = abs(local.x) > abs(local.z);
 	let along = select(local.z, local.x, alongX);
 	let across = select(local.x, local.z, alongX);
@@ -46,8 +53,9 @@ fn indirectLightAt(room: Room, cell: vec2i, local: vec3f, normal: vec3f) -> vec3
 	let exitDoor = select(negativeDoor, positiveDoor, along > 0.0);
 	var openingLight = vec3f(0.0);
 	var openingWeight = 0.0;
-	if ((room.doors & exitDoor) != 0u) {
-		let roomEdge = select(room.halfExtent.y, room.halfExtent.x, alongX);
+	if ((room.doors & exitDoor) != 0u && exitDoor != room.joinedDoor) {
+		let centerOnAxis = select(room.centerOffset.y, room.centerOffset.x, alongX);
+		let roomEdge = select(room.halfExtent.y, room.halfExtent.x, alongX) + select(-centerOnAxis, centerOnAxis, along > 0.0);
 		openingWeight = smoothstep(min(roomEdge, 0.32), 0.5, abs(along))
 			* (1.0 - smoothstep(CORRIDOR_HALF_WIDTH, 0.22, abs(across)));
 		if (openingWeight > 0.0) {
@@ -55,6 +63,7 @@ fn indirectLightAt(room: Room, cell: vec2i, local: vec3f, normal: vec3f) -> vec3
 			let axisStep = select(vec2i(0, 1), vec2i(1, 0), alongX);
 			let owner = cell - select(axisStep, vec2i(0), along > 0.0);
 			let portal = firstProbeIndex(owner) + select(10u, 8u, alongX);
+			let betweenHeights = clamp((local.y - PROBE_HEIGHT_LOW) / (PROBE_HEIGHT_HIGH - PROBE_HEIGHT_LOW), 0.0, 1.0);
 			openingLight = mix(incomingAtProbe(portal, normal), incomingAtProbe(portal + 1u, normal), betweenHeights);
 		}
 	}
@@ -62,6 +71,7 @@ fn indirectLightAt(room: Room, cell: vec2i, local: vec3f, normal: vec3f) -> vec3
 	if (openingWeight < 1.0) {
 		let lower = interpolateRoomProbes(first, normal, roomPosition);
 		let upper = interpolateRoomProbes(first + 4u, normal, roomPosition);
+		let betweenHeights = clamp((local.y - PROBE_HEIGHT_LOW) / (roomProbeUpperHeight(room) - PROBE_HEIGHT_LOW), 0.0, 1.0);
 		lighting = mix(mix(lower, upper, betweenHeights), openingLight, openingWeight);
 	}
 	return INDIRECT_FLOOR + frame.lightIntensity * lighting;
@@ -95,7 +105,7 @@ fn sampleProbePath(origin: vec3f, direction: vec3f, sampleIndex: u32) -> vec3f {
 			radiance += throughput * unitSkylightRadiance(room);
 			break;
 		}
-		let center = roomCenter(hit.cell);
+		let center = cellCenter(hit.cell);
 		let normal = solidNormal(room, position - vec3f(center.x, 0.0, center.y));
 		let albedo = bakedAlbedo(position, normal);
 		radiance += throughput * unitDiffuseRadiance(room, hit.cell, position, normal, albedo);
@@ -121,20 +131,25 @@ fn bakeIndirectLight(@builtin(workgroup_id) group: vec3u, @builtin(local_invocat
 	let cell = vec2i(i32(roomIndex) % GRID_SIZE, i32(roomIndex) / GRID_SIZE);
 	let room = readRoom(cell);
 	if (room.halfExtent.x <= 0.0) { return; }
-	var origin = roomCenter(cell);
+	var origin = cellCenter(cell);
 	var upper = false;
+	var upperHeight = PROBE_HEIGHT_HIGH;
 	if (probe < 8u) {
+		// 大部屋の内部は2区画で同じ位置・高さのプローブを補間する。区画境界に照明の継ぎ目ができない。
+		if (any(roomProbeOwner(room, cell) != cell)) { return; }
 		let sideX = select(-1.0, 1.0, (probe & 1u) != 0u);
 		let sideZ = select(-1.0, 1.0, (probe & 2u) != 0u);
-		origin += room.halfExtent * PROBE_ROOM_SPREAD * vec2f(sideX, sideZ);
+		origin += room.centerOffset + room.halfExtent * PROBE_ROOM_SPREAD * vec2f(sideX, sideZ);
 		upper = probe >= 4u;
+		upperHeight = roomProbeUpperHeight(room);
 	} else {
 		let alongX = probe < 10u;
-		if ((room.doors & select(DOOR_POSITIVE_Z, DOOR_POSITIVE_X, alongX)) == 0u) { return; }
+		let door = select(DOOR_POSITIVE_Z, DOOR_POSITIVE_X, alongX);
+		if ((room.doors & door) == 0u || door == room.joinedDoor) { return; }
 		origin += select(vec2f(0.0, 0.5), vec2f(0.5, 0.0), alongX);
 		upper = (probe & 1u) != 0u;
 	}
-	let position = vec3f(origin.x, select(PROBE_HEIGHT_LOW, PROBE_HEIGHT_HIGH, upper), origin.y);
+	let position = vec3f(origin.x, select(PROBE_HEIGHT_LOW, upperHeight, upper), origin.y);
 	var average = vec3f(0.0);
 	var directionX = vec3f(0.0);
 	var directionY = vec3f(0.0);
