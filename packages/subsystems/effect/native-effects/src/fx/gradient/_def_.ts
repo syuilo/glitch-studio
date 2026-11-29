@@ -4,15 +4,15 @@ import { gradientInterpolationParameter } from '../../gradient-interpolation.ts'
 export default defineNativeEffect({
 	displayName: 'Gradient',
 	summary: {
-		'ja-JP': '直線状または放射状に変化するスカラー場と、その勾配のベクトル場を生成します。',
-		'en-US': 'Generates a linear or radial scalar field and a vector field of its gradient.',
+		'ja-JP': '直線方向、中心からの距離、または中心の周りの角度で変化するスカラー場と、その勾配のベクトル場を生成します。',
+		'en-US': 'Generates a linear, radial, or conic scalar field and a vector field of its gradient.',
 	},
 	kind: 'generate',
 	dependsOnRenderHistory: false,
 	tags: ['gradient', 'utility'],
 	thumbnail: { mode: 'none' },
 	paramDefs: {
-		mode: { dataType: { kind: 'enum', options: ['linear', 'radial'] }, ui: { label: 'Type', control: { labels: { 'linear': 'Linear', 'radial': 'Radial' } } }, defaultValue: 'linear' },
+		mode: { dataType: { kind: 'enum', options: ['linear', 'radial', 'conic'] }, ui: { label: 'Type', control: { labels: { linear: 'Linear', radial: 'Radial', conic: 'Conic' } } }, defaultValue: 'linear' },
 		sizeReference: { dataType: { kind: 'sizeReference' }, ui: { label: 'Size Reference', isAdvanced: true, control: {} }, defaultValue: 'longSide' },
 		center: {
 			dataType: { kind: 'vector' },

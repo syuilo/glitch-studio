@@ -29,8 +29,7 @@ export async function run(enable32bitDataTextures: boolean) {
 		const vertex = device.createShaderModule({ code: vertexCode });
 		device.pushErrorScope('validation');
 		const textures: GPUTexture[] = [];
-		const context = { wgpu: { device, defaultVertexShaderModule: vertex, enable32bitDataTextures }, resolution: { width: 4, height: 4 } } as any;
-		const instance = gradient.place(context.wgpu, context.resolution);
+		const instance = gradient.place({ device, defaultVertexShaderModule: vertex, enable32bitDataTextures });
 		function texture(width: number, height: number, channels: number, values?: number[]) {
 			const format = (channels === 1 ? 'r' : 'rg') + (enable32bitDataTextures ? '32float' : '16float') as GPUTextureFormat;
 			const output = device.createTexture({ size: [width, height], format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST });
@@ -41,29 +40,33 @@ export async function run(enable32bitDataTextures: boolean) {
 			}
 			return output;
 		}
-		const scalar = texture(4, 4, 1);
-		const vector = texture(4, 4, 2);
-		const buffer = device.createBuffer({ size: 2048, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-		async function render(params: any, needsVector: boolean) {
+		const outputHeight = 4;
+		const bytesPerRow = 256;
+		const vectorBufferOffset = outputHeight * bytesPerRow;
+		const squareTargets = { scalar: texture(4, outputHeight, 1), vector: texture(4, outputHeight, 2) };
+		const buffer = device.createBuffer({ size: vectorBufferOffset * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		async function render(params: Record<string, unknown>, needsVector: boolean, { scalar, vector } = squareTargets) {
+			const { width } = scalar;
 			const encoder = device.createCommandEncoder();
-			const outputs: any = { scalar: scalar };
+			const outputs: Record<string, GPUTexture> = { scalar };
 			if (needsVector) outputs.vector = vector;
 			await instance.draw({
 				params,
 				commandEncoder: encoder,
 				outputs,
 				usedOutputPorts: new Set(needsVector ? ['scalar', 'vector'] : ['scalar']),
-			} as any);
-			encoder.copyTextureToBuffer({ texture: scalar }, { buffer, bytesPerRow: 256 }, [4, 4]);
-			if (needsVector) encoder.copyTextureToBuffer({ texture: vector }, { buffer, offset: 1024, bytesPerRow: 256 }, [4, 4]);
+			});
+			encoder.copyTextureToBuffer({ texture: scalar }, { buffer, bytesPerRow }, [width, outputHeight]);
+			if (needsVector) encoder.copyTextureToBuffer({ texture: vector }, { buffer, offset: vectorBufferOffset, bytesPerRow }, [width, outputHeight]);
 			device.queue.submit([encoder.finish()]);
 			await buffer.mapAsync(GPUMapMode.READ);
 			const data = new DataView(buffer.getMappedRange());
-			const decode = (offset: number, channels: number) => Array.from({ length: 16 * channels }, (_, index) => {
-				const address = offset + Math.floor(index / (4 * channels)) * 256 + index % (4 * channels) * (enable32bitDataTextures ? 4 : 2);
+			const decode = (offset: number, channels: number) => Array.from({ length: width * outputHeight * channels }, (_, index) => {
+				const rowSamples = width * channels;
+				const address = offset + Math.floor(index / rowSamples) * bytesPerRow + index % rowSamples * (enable32bitDataTextures ? 4 : 2);
 				return enable32bitDataTextures ? data.getFloat32(address, true) : fromHalf(data.getUint16(address, true));
 			});
-			const result = { scalar: decode(0, 1), vector: needsVector ? decode(1024, 2) : [] };
+			const result = { scalar: decode(0, 1), vector: needsVector ? decode(vectorBufferOffset, 2) : [] };
 			buffer.unmap();
 			return result;
 		}
@@ -95,6 +98,40 @@ export async function run(enable32bitDataTextures: boolean) {
 			const radius = Math.hypot(-0.25, 0.25);
 			check('radial value and derivative', [radial.scalar[5], ...radial.vector.slice(10, 12)], [radius, -0.5 / radius, 0.5 / radius]);
 			params.mode = 'linear';
+			// 【Conicは上を基準に時計回りの値と接線方向の勾配を返す】
+			// Centerを画素の中心へ移し、四方向に加えて角度を持たない中心点と折り返し線を検証する。
+			const conicParams = { ...params, mode: 'conic', center: [-0.125, 0.125] };
+			const conic = await render(conicParams, true);
+			const [up, right, down, left, center, upperRight] = [1, 6, 9, 4, 5, 2];
+			const cardinalPixels = [up, right, down, left, center];
+			const tangent = 2 / Math.PI;
+			check('conic progress follows clockwise angles', cardinalPixels.map(pixel => conic.scalar[pixel]), [0, 0.25, 0.5, 0.75, 0]);
+			check('conic gradients follow circle tangents', cardinalPixels.flatMap(pixel => conic.vector.slice(pixel * 2, pixel * 2 + 2)),
+				[0, 0, 0, -tangent, -tangent, 0, 0, tangent, 0, 0]);
+			check('conic scalar-only matches the combined outputs', (await render(conicParams, false)).scalar, conic.scalar);
+
+			// 【Angleで回転した折り返し線でも入力場の微分を合成する】
+			// Phaseを加えて周期境界から離し、折り返し線で角度の微分だけが0になることを検証する。
+			const phase = 1 / 16;
+			const rotatedParams = { ...conicParams, angle: 1.125, clampEdge: false, phase: constantShaderInput('scalar', phase) };
+			const rotatedConic = await render(rotatedParams, true);
+			check('conic rotates its seam and evaluates the usual phase at the center', [rotatedConic.scalar[up], rotatedConic.scalar[upperRight], rotatedConic.scalar[center]], [0.9375, phase, phase]);
+			const valueField = textureShaderInput(texture(2, 1, 1, [0.125, 0.875]), { filterMode: 'linear', fitMode: 'stretch', wrapMode: 'clamp' });
+			const modulatedConic = await render({ ...rotatedParams, startValue: valueField }, true);
+			const inputSlope = 1.5 * (1 - phase);
+			check('conic center and seam retain derivatives from connected values', [center, upperRight].flatMap(pixel => modulatedConic.vector.slice(pixel * 2, pixel * 2 + 2)), [inputSlope, 0, inputSlope, 0]);
+
+			// 【Conicの角度と勾配は横長でも共通座標で求める】
+			// 中心からX/Yに同じ距離だけ離れた画素で、画像参照座標をそのまま使うと生じる歪みを検出する。
+			const wideTargets = { scalar: texture(8, outputHeight, 1), vector: texture(8, outputHeight, 2) };
+			const wideConic = await render({ ...conicParams, center: [0, 0], sizeReference: 'height' }, true, wideTargets);
+			const wideDiagonal = 12;
+			check('conic angle and gradient use isotropic coordinates', [wideConic.scalar[wideDiagonal], ...wideConic.vector.slice(wideDiagonal * 2, wideDiagonal * 2 + 2)], [0.125, 2 * tangent, -2 * tangent]);
+			// 【Conicの角度区間をクランプして扇形のマスクを作る】
+			// Smooth Pulseの両端はValue Aなので、角度区間内の画素だけが明るくなる。
+			const sectorConic = await render({ ...conicParams, endPosition: constantShaderInput('scalar', 0.25), interpolation: { type: 'smoothPulse' } }, false);
+			check('conic smooth pulse is confined to its angular interval', [up, upperRight, right, down].map(pixel => sectorConic.scalar[pixel]), [0, 1, 0, 0]);
+
 			// 【同じ配置で曲線を差し替え、プレビューと同じ値・傾きを描画する】
 			// WGSLとCPUの曲線定義のずれや、曲線の変更後にGPUのデータが更新されない回帰を検出する。
 			const positions = [0.875, 0.625, 0.375, 0.125];

@@ -7,6 +7,8 @@ import { getSizeReferenceLength } from '@gs/shared/size-reference.ts';
 import code, { uniforms as codeUniforms } from './shader.wgsl?shader';
 import type definition from './_def_.ts';
 
+const gradientModeIds = { linear: 0, radial: 1, conic: 2 } as const;
+
 const implementation: NativeEffectImplementation<typeof definition.paramDefs> = {
 	init(context) {
 		const { device, inputs, resolution } = context;
@@ -16,8 +18,11 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 		const bindGroup = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniformBuffer } }] });
 		const interpolationCurveBindings = createFunctionCurveBindings(device, 1);
 		const vector = context.outputTextures.get('vector');
+		const halfWidth = resolution.width * 0.5;
+		const halfHeight = resolution.height * 0.5;
 		uniformValues.set({
 			halfExtent: getSpatialHalfExtent(resolution),
+			pixelHalfExtent: [halfWidth, halfHeight],
 		});
 		return createFullscreenEffect(context, {
 			code: interpolationCurveBindings.shaderCode + '\n' + code,
@@ -34,11 +39,17 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			},
 			bindResources(pass) {
 				const referenceLength = getSizeReferenceLength(inputs.sizeReference.value, resolution);
+				const mode = inputs.mode.value;
+				const angle = inputs.angle.value;
+				const center = spatialToNormalizedCoordinates(inputs.center.value, resolution);
+				// Conicの基準線は1周違う指定でも一致するよう、f32へ変換する前にAngleを1周へ折り返す。
+				const angleInRadians = (mode === 'conic' ? angle - Math.floor(angle) : angle) * (2 * Math.PI);
 				uniformValues.set({
-					mode: inputs.mode.value === 'radial' ? 1 : 0,
-					center: spatialToNormalizedCoordinates(inputs.center.value, resolution),
+					mode: gradientModeIds[mode],
+					center,
+					centerInPixels: [(1 + center[0]) * halfWidth, (1 - center[1]) * halfHeight],
 					coordinateScale: [resolution.width / referenceLength, resolution.height / referenceLength],
-					angle: inputs.angle.value * (2 * Math.PI), // turnをラジアンへ変換。正の角度で時計回り。
+					angle: angleInRadians,
 					clampEdge: inputs.clampEdge.value ? 1 : 0,
 					mirrorRepeat: inputs.mirrorRepeat.value ? 1 : 0,
 				});

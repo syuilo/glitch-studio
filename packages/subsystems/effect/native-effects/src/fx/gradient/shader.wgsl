@@ -2,6 +2,10 @@
 override CALCULATE_GRADIENT: bool = false;
 override MAX_GRADIENT: f32 = 65504.0;
 
+const GRADIENT_MODE_RADIAL = 1u;
+const GRADIENT_MODE_CONIC = 2u;
+const TAU: f32 = 6.283185307179586;
+
 struct Uniforms {
 	halfExtent: vec2f,
 	coordinateScale: vec2f,
@@ -10,11 +14,14 @@ struct Uniforms {
 	mirrorRepeat: u32,
 	mode: u32,
 	center: vec2f,
+	centerInPixels: vec2f,
+	pixelHalfExtent: vec2f,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 
 struct FragmentIn {
+	@builtin(position) pixelPosition: vec4f,
 	@location(0) uv: vec2f,
 };
 
@@ -35,25 +42,35 @@ fn evaluateGradient(fragData: FragmentIn) -> vec3f {
 	let phase = phaseSample.x;
 	let skew = clamp(skewSample.x, -1.0, 1.0);
 	let skewDerivative = select(vec2f(0.0), skewSample.yz, abs(skewSample.x) < 1.0);
-	let direction = vec2f(sin(uniforms.angle), cos(uniforms.angle));
-	var position = fragData.uv;
 	let positionScale = uniforms.coordinateScale;
-	// CenterはCPU側で共通単位から画像参照座標へ換算済み。比率補正前に引く。
-	if (uniforms.mode == 1u) {
-		position -= uniforms.center;
-	}
-	// Size Referenceで選んだ共通寸法へ換算する。
-	// 角度に応じた再正規化はせず、勾配の幅と解析的な微分の対応を保つ。
-	position *= positionScale;
-	// Linearは基準区間の両端を0/1に変換する。区間外の値は反復のため残す。
-	var gradientPosition = dot(position, direction) * 0.5 + 0.5;
-	var positionDerivative = direction * positionScale * 0.5;
-	if (uniforms.mode == 1u) {
+	var gradientPosition = 0.0;
+	var positionDerivative = vec2f(0.0);
+	if (uniforms.mode == GRADIENT_MODE_RADIAL) {
 		// Radialは中心が0、基準半径が1。Angleには依存しない。
+		let position = (fragData.uv - uniforms.center) * positionScale;
 		gradientPosition = length(position);
 		// 中心では方向が定まらないため勾配を0とする。
-		positionDerivative = vec2f(0.0);
 		if (gradientPosition > 0.0) { positionDerivative = position * positionScale / gradientPosition; }
+	} else if (uniforms.mode == GRADIENT_MODE_CONIC) {
+		// 補間されたuvでは丸め誤差で中心にも方向が生じるため、等方的な画素中心座標から直接求める。
+		let relativePosition = (fragData.pixelPosition.xy - uniforms.centerInPixels) * vec2f(1.0, -1.0);
+		let radiusSquared = dot(relativePosition, relativePosition);
+		if (radiusSquared > 0.0) {
+			// atan2の引数をX/Yの順にして、上を0・時計回りを正とする角度を使う。
+			gradientPosition = fract((atan2(relativePosition.x, relativePosition.y) - uniforms.angle) / TAU);
+			// 中心点と折り返し線は角度の微分が定まらない。入力場の微分は後段で合成する。
+			if (CALCULATE_GRADIENT && gradientPosition != 0.0) {
+				// 後段の連鎖律に合わせて、画素座標から画像参照座標に対する微分へ換算する。
+				positionDerivative = vec2f(relativePosition.y, -relativePosition.x) * uniforms.pixelHalfExtent / (TAU * radiusSquared);
+			}
+		}
+	} else {
+		let direction = vec2f(sin(uniforms.angle), cos(uniforms.angle));
+		let position = fragData.uv * positionScale;
+		// LinearはSize Referenceで決まる基準区間の両端を0/1に変換する。
+		// 角度に応じた再正規化はせず、勾配の幅と解析的な微分の対応を保つ。区間外の値は反復のため残す。
+		gradientPosition = dot(position, direction) * 0.5 + 0.5;
+		positionDerivative = direction * positionScale * 0.5;
 	}
 	let span = endPosition - startPosition;
 	// 開始・終了が同じ位置なら、その位置を境界とするステップにして0除算を避ける。
