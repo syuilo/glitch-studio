@@ -28,7 +28,7 @@ export default defineNativeEffect({
 		clickDropIntensity: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Click Drop Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
-			defaultValue: 1,
+			defaultValue: 2,
 		},
 		enablePointerTrail: {
 			dataType: { kind: 'bool' },
@@ -48,17 +48,17 @@ export default defineNativeEffect({
 		randomDropIntensity: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Random Drop Intensity', control: { controlType: 'range', min: 0, max: 2, step: 0.01 } },
-			defaultValue: 1,
+			defaultValue: 0.5,
 		},
 		randomDropIntensityVariation: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Random Drop Intensity Variation', control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
-			defaultValue: 0,
+			defaultValue: 0.5,
 		},
 		randomDropRate: {
 			dataType: { kind: 'scalar' },
 			ui: { label: 'Random Drop Rate', control: { controlType: 'range', min: 0, max: MAX_RANDOM_DROP_RATE, step: 0.1 } },
-			defaultValue: 1,
+			defaultValue: 15,
 		},
 		intensity: {
 			dataType: { kind: 'scalar' },
