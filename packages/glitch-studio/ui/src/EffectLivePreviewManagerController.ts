@@ -3,6 +3,8 @@ import { getFileSourceUrl, getFileSourceError, releaseFileSourceUrl } from '@gs/
 import { deepClone } from '@gs/shared/utility/deep-clone.ts';
 import { genId } from '@gs/shared/utility/id.ts';
 import { createEffectLivePreviewManagerWorker } from '@gs/glitch-studio_renderer/client.ts';
+import { DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
+import type { EffectLivePreviewResolutionSetting } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
 import { isEffectLivePreviewProjectChange } from '@gs/glitch-studio_shared/project/renderer-state.ts';
 import { isVideoFrameAvailable } from './utility/video.ts';
 import { i18n } from './i18n.ts';
@@ -31,6 +33,7 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 	public onAssetReadFailure: (() => void) | null = null;
 	public readonly canvasRevision = ref(0);
 	public readonly outputResolution = ref<Resolution | null>(null);
+	public readonly previewInputResolution = shallowRef<Resolution | null>(null);
 	public readonly isRenderDelayed = ref(false);
 	public readonly renderTilingProgress = shallowRef<EffectRenderTilingProgress | null>(null);
 	public canvas: HTMLCanvasElement;
@@ -88,6 +91,7 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 					this.canvas.style.width = ctx.width + 'px';
 					this.canvas.style.height = ctx.height + 'px';
 				},
+				previewInputResolution: resolution => { this.previewInputResolution.value = resolution; },
 				gpuMemory: (ctx) => {
 					this.gpuMemoryUsage.value = ctx.usage;
 				},
@@ -112,6 +116,7 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 			onDisposed: () => {
 				this.preparationStatus.value = null;
 				this.outputResolution.value = null;
+				this.previewInputResolution.value = null;
 				this.isRenderDelayed.value = false;
 				this.renderTilingProgress.value = null;
 				this.effectLivePreviewStatusInstanceId = null;
@@ -207,7 +212,8 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 		void this.sendPendingVideoFrame();
 	}
 
-	public startEffectLivePreviewRenderLoop(effectSource: EffectLivePreviewSource, paramValues: EffectLivePreviewParamValues = {}, customResolution: Resolution | null = null) {
+	public startEffectLivePreviewRenderLoop(effectSource: EffectLivePreviewSource, paramValues: EffectLivePreviewParamValues = {},
+		resolutionSetting: EffectLivePreviewResolutionSetting = DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING) {
 		this.preparationStatus.value = null;
 		this.outputResolution.value = null;
 		const statusInstanceId = genId();
@@ -216,7 +222,7 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 		this.renderTilingProgress.value = null;
 		// 再生成中の表示モードはPreviewPlaybackControllerが保持し、両プレビューの準備後に再開する。
 		if (this.isReady.value) this.call('startEffectLivePreview', [{
-			effectSource, params: deepClone(paramValues), customResolution,
+			effectSource, params: deepClone(paramValues), resolutionSetting,
 		}, statusInstanceId]);
 	}
 
@@ -224,8 +230,8 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 		if (this.isReady.value) this.call('updateEffectLivePreviewParamValues', [deepClone(paramValues)]);
 	}
 
-	public async updateEffectLivePreviewResolution(customResolution: Resolution | null) {
-		if (this.isReady.value) await this.callAndWaitReturn('updateEffectLivePreviewResolution', [customResolution]);
+	public async updateEffectLivePreviewResolution(resolutionSetting: EffectLivePreviewResolutionSetting) {
+		if (this.isReady.value) await this.callAndWaitReturn('updateEffectLivePreviewResolution', [resolutionSetting]);
 	}
 
 	public resetRenderHistory() {

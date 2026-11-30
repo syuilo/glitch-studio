@@ -16,6 +16,11 @@ export class EffectLivePreviewImage {
 
 	constructor(private readonly device: GPUDevice) {}
 
+	/** 入力がないときも画像Bindingには1×1の透明Textureを返すため、実際の入力寸法は別に参照する。 */
+	public get inputResolution(): Resolution | null {
+		return this.frame != null || this.currentTexture != null ? this.resolution : null;
+	}
+
 	public update(frame: VideoFrame | null, assetTexture: GPUTexture | null): boolean {
 		if (this.frame !== frame) this.frame?.close();
 		this.frame = frame;

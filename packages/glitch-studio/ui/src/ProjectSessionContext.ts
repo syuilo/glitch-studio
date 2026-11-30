@@ -13,6 +13,8 @@ import type { PreviewGamutCompressionSettings } from '@gs/glitch-studio_shared/p
 import type { PreviewGamutWarningSettings } from '@gs/glitch-studio_shared/preview-gamut-warning.ts';
 import type { PreviewImageSource } from '@gs/glitch-studio_shared/preview-image-source.ts';
 import { canUseEffectLivePreviewInput } from '@gs/glitch-studio_shared/effect-live-preview-input.ts';
+import { DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING, resolveEffectLivePreviewResolutionOverride } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
+import type { EffectLivePreviewResolutionSetting } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
 import { findTimelineLayer, flattenTimelineLayers } from '@gs/subsystems_timeline_shared/layer-tree.ts';
 import { getVoicevoxRequests } from '@gs/subsystems_timeline_shared/voicevox-requests.ts';
 import { getVoicevoxRequestKey, createSpeechResolver } from '@gs/subsystems_timeline_shared/layers/voicevox/voicevox.ts';
@@ -94,7 +96,7 @@ export class ProjectSessionContext {
 	private readonly effectLivePreviewMediaSelections = shallowReactive(new Map<string, EffectLivePreviewMediaSelection>());
 	private readonly nodesEffectPreviewParamValues = shallowReactive(new Map<string, EffectLivePreviewParamValues>());
 	private readonly customShaderEffectPreviewParamValues = shallowReactive(new Map<string, EffectLivePreviewParamValues>());
-	private readonly effectLivePreviewCustomResolutions = shallowReactive(new Map<string, Resolution>());
+	private readonly effectLivePreviewResolutionSettings = shallowReactive(new Map<string, EffectLivePreviewResolutionSetting>());
 	public readonly previewParameterEditing = markRaw(new PreviewParameterEditingController());
 	public readonly projectContext: ProjectContext;
 	public readonly scripting: ProjectScriptingController;
@@ -114,9 +116,11 @@ export class ProjectSessionContext {
 	public timelinePreviewMotionBlurSamples = ref<(typeof TIMELINE_PREVIEW_MOTION_BLUR_SAMPLE_OPTIONS)[number]>(DEFAULT_TIMELINE_PREVIEW_MOTION_BLUR_SAMPLES);
 	public effectLivePreviewTimeFactor = ref(1);
 	public resolutionFactor: Ref<number>;
-	public readonly activeEffectLivePreviewCustomResolution = computed(() => {
+	public readonly activeEffectLivePreviewResolutionOverride = computed(() => {
 		const source = this.previewPlayback.livePreviewEffectSource.value;
-		return source == null ? null : this.getEffectLivePreviewCustomResolution(source);
+		return source == null ? null : resolveEffectLivePreviewResolutionOverride(
+			this.getEffectLivePreviewResolutionSetting(source), this.effectLivePreviewManagerController.previewInputResolution.value,
+		);
 	});
 	public highlightClipping = ref(false);
 	/** 警告の判定対象だけを切り替え、作品・解析・保存データは変更しない。 */
@@ -252,7 +256,7 @@ export class ProjectSessionContext {
 				this.renderEngine.setValidationError(this.renderValidation.errorMessage.value);
 				this.renderEngine.notifyContentChange();
 			},
-			effectSource => this.getEffectLivePreviewCustomResolution(effectSource),
+			effectSource => this.getEffectLivePreviewResolutionSetting(effectSource),
 		));
 		this.sessionDisposers.push(watch(() => JSON.stringify([this.previewPlayback.livePreviewEffectSource.value, this.activeSceneId.value]),
 			() => this.previewParameterEditing.clear(), { flush: 'sync' }));
@@ -795,20 +799,19 @@ export class ProjectSessionContext {
 		return source.type + ':' + source.id;
 	}
 
-	public getEffectLivePreviewCustomResolution(source: EffectLivePreviewSource): Resolution | null {
-		return this.effectLivePreviewCustomResolutions.get(this.effectLivePreviewKey(source)) ?? null;
+	public getEffectLivePreviewResolutionSetting(source: EffectLivePreviewSource): EffectLivePreviewResolutionSetting {
+		return this.effectLivePreviewResolutionSettings.get(this.effectLivePreviewKey(source)) ?? DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING;
 	}
 
-	public setEffectLivePreviewCustomResolution(source: EffectLivePreviewSource, resolution: Resolution | null) {
+	public setEffectLivePreviewResolutionSetting(source: EffectLivePreviewSource, setting: EffectLivePreviewResolutionSetting) {
+		if (deepEqual(this.getEffectLivePreviewResolutionSetting(source), setting)) return;
 		const key = this.effectLivePreviewKey(source);
-		const previous = this.effectLivePreviewCustomResolutions.get(key);
-		if (previous?.width === resolution?.width && previous?.height === resolution?.height) return;
-		if (resolution == null) this.effectLivePreviewCustomResolutions.delete(key);
-		else this.effectLivePreviewCustomResolutions.set(key, resolution);
+		if (setting.mode === DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING.mode) this.effectLivePreviewResolutionSettings.delete(key);
+		else this.effectLivePreviewResolutionSettings.set(key, setting);
 		const activeSource = this.previewPlayback.livePreviewEffectSource.value;
 		if (activeSource == null || this.effectLivePreviewKey(activeSource) !== key) return;
 		this.renderEngine.notifyContentChange();
-		void this.renderEngine.runRendererUpdate(() => this.effectLivePreviewManagerController.updateEffectLivePreviewResolution(resolution));
+		void this.renderEngine.runRendererUpdate(() => this.effectLivePreviewManagerController.updateEffectLivePreviewResolution(setting));
 	}
 
 	public getEffectLivePreviewMediaSelection(source: EffectLivePreviewSource): EffectLivePreviewMediaSelection {

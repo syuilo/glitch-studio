@@ -20,6 +20,7 @@ async function bundle(path) {
 					'./RendererManagerControllerBase.ts', './utility/effect-live-preview-sample-images.ts', './utility/preview-device.ts', './types.ts',
 					'@gs/shared/resolution.ts', '@gs/shared/file-source.ts', '@gs/shared/utility/deep-clone.ts', '@gs/shared/utility/deep-equal.ts',
 					'@gs/subsystems_timeline_shared/layer-tree.ts', '@gs/subsystems_timeline_shared/types.ts', '@gs/glitch-studio_shared/project/renderer-state.ts',
+					'@gs/glitch-studio_shared/effect-live-preview-resolution.ts',
 				]);
 				build.onResolve({ filter: /.*/ }, args => args.kind === 'entry-point' || realDependencies.has(args.path) ? undefined : { path: args.path, namespace: 'stub' });
 				build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: `

@@ -1777,6 +1777,7 @@ function installTiledEffect(f) {
 // 【タイル待機中は次の描画とVideoFrameの交換を保留し、編集時は旧結果を表示しない】
 // 実Managerの時計・動画の所有権・世代管理まで含め、単体の描画Promiseだけでは防げない競合を検証する。
 // 波形の表示寸法の変更は作品の編集ではないため、実行中のタイル描画を中断しない。
+// 最後にプロジェクト解像度の変更で描画を中断するため、プロジェクト追従を指定する。
 test('serializes tiled Live Preview frames and retains borrowed video frames until completion', async t => {
 	const f = await fixture(t, { effectRenderTiling: { mode: 'manual', tileSize: 2 }, enableWaveformAndHistogram: false });
 	const advance = renderDelayClock(t);
@@ -1784,11 +1785,11 @@ test('serializes tiled Live Preview frames and retains borrowed video frames unt
 	f.renderer.on('ev', event => { if (event.type === 'renderDelay') delays.push(event.ctx.isDelayed); });
 	const { definition, renders } = installTiledEffect(f);
 	f.renderer.updateDynamicOptions({ resolution: { width: 4, height: 4 }, nodesEffects: [registration(definition)] });
-	f.renderer.startEffectLivePreview({ effectSource: referenceSource });
+	f.renderer.startEffectLivePreview({ effectSource: referenceSource, resolutionSetting: { mode: 'project' } });
 	const waits = [];
 	f.renderer.gpuDevice.queue.onSubmittedWorkDone = () => new Promise(resolve => waits.push(resolve));
 	const present = t.mock.method(f.renderer.canvasRenderer, 'renderToCanvas');
-	const frame = () => ({ closed: 0, close() { this.closed++; } });
+	const frame = () => ({ displayWidth: 4, displayHeight: 4, closed: 0, close() { this.closed++; } });
 	const old = frame(), replaced = frame(), latest = frame();
 	f.renderer.updatePreviewImage({ kind: 'frame', frame: old });
 	await f.frame(16); await f.frame(32); f.frame(64);

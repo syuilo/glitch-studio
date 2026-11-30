@@ -7,7 +7,7 @@
 		@update:modelValue="selectMode"
 	>
 		<template #label>{{ i18n.ts._EffectPreview.Resolution }}</template>
-		<template v-if="mode === 'project'" #caption>{{ projectPreviewResolution.width }} × {{ projectPreviewResolution.height }} px</template>
+		<template v-if="captionResolution != null" #caption>{{ captionResolution.width }} × {{ captionResolution.height }} px</template>
 	</GsSelect>
 	<template v-if="mode === 'custom'">
 		<div :class="$style.dimensions">
@@ -48,7 +48,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { scaleResolution } from '@gs/shared/resolution.ts';
-import type { Resolution } from '@gs/shared/resolution.ts';
+import type { EffectLivePreviewResolutionSetting } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
 import GsButton from './common/GsButton.vue';
 import GsInput from './common/GsInput.vue';
 import GsSelect from './common/GsSelect.vue';
@@ -56,50 +56,59 @@ import { i18n } from '@/i18n.ts';
 import { useProjectSession } from '@/project-session.ts';
 import type { EffectLivePreviewSource } from '@/types/effect-live-preview.ts';
 
-type Mode = 'project' | 'custom';
-
 const props = defineProps<{ effectSource: EffectLivePreviewSource }>();
 const emit = defineEmits<{ activate: [] }>();
 const session = useProjectSession();
 const projectPreviewResolution = computed(() => scaleResolution(session.projectContext.stateManager.state.resolution.value, session.resolutionFactor.value));
-const customResolution = computed(() => session.getEffectLivePreviewCustomResolution(props.effectSource));
+const resolutionSetting = computed(() => session.getEffectLivePreviewResolutionSetting(props.effectSource));
+const isActive = computed(() => {
+	const source = session.previewPlayback.livePreviewEffectSource.value;
+	return source?.type === props.effectSource.type && source.id === props.effectSource.id;
+});
 const modes = computed(() => [
 	{ value: 'project' as const, label: i18n.ts._EffectPreview.FollowProjectResolution },
+	{ value: 'auto' as const, label: i18n.ts.Auto },
 	{ value: 'custom' as const, label: i18n.ts._EffectPreview.CustomResolution },
 ]);
-const mode = ref<Mode>('project');
+const mode = ref(resolutionSetting.value.mode);
+const captionResolution = computed(() => {
+	if (mode.value === 'project') return projectPreviewResolution.value;
+	if (mode.value === 'auto' && isActive.value) return session.activeEffectLivePreviewResolutionOverride.value ?? projectPreviewResolution.value;
+	return null;
+});
+const customResolution = computed(() => resolutionSetting.value.mode === 'custom' ? resolutionSetting.value.resolution : null);
 const width = ref(0);
 const height = ref(0);
 const isValid = computed(() => [width.value, height.value].every(value => Number.isSafeInteger(value) && value > 0));
 const canApply = computed(() => isValid.value && (customResolution.value?.width !== width.value || customResolution.value?.height !== height.value));
 
-watch(customResolution, resolution => {
-	mode.value = resolution == null ? 'project' : 'custom';
-	const dimensions = resolution ?? projectPreviewResolution.value;
+watch([() => props.effectSource.type, () => props.effectSource.id, resolutionSetting], ([, , setting]) => {
+	mode.value = setting.mode;
+	const dimensions = setting.mode === 'custom' ? setting.resolution : projectPreviewResolution.value;
 	width.value = dimensions.width;
 	height.value = dimensions.height;
 }, { immediate: true });
 
-function selectMode(nextMode: Mode) {
+function selectMode(nextMode: EffectLivePreviewResolutionSetting['mode']) {
 	if (nextMode === mode.value) return;
-	mode.value = nextMode;
-	if (nextMode === 'project') {
-		if (customResolution.value != null) applyResolution(null);
-	} else {
-		width.value = projectPreviewResolution.value.width;
-		height.value = projectPreviewResolution.value.height;
+	if (nextMode === 'custom') {
+		const dimensions = captionResolution.value ?? projectPreviewResolution.value;
+		width.value = dimensions.width;
+		height.value = dimensions.height;
+	} else if (resolutionSetting.value.mode !== nextMode) {
+		applyResolutionSetting({ mode: nextMode });
 	}
+	mode.value = nextMode;
 }
 
 function apply() {
 	if (!canApply.value) return;
-	applyResolution({ width: width.value, height: height.value });
+	applyResolutionSetting({ mode: 'custom', resolution: { width: width.value, height: height.value } });
 }
 
-function applyResolution(resolution: Resolution | null) {
-	session.setEffectLivePreviewCustomResolution(props.effectSource, resolution);
-	const activeSource = session.previewPlayback.livePreviewEffectSource.value;
-	if (activeSource?.type !== props.effectSource.type || activeSource.id !== props.effectSource.id) emit('activate');
+function applyResolutionSetting(setting: EffectLivePreviewResolutionSetting) {
+	session.setEffectLivePreviewResolutionSetting(props.effectSource, setting);
+	if (!isActive.value) emit('activate');
 }
 </script>
 

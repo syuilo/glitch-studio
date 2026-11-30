@@ -26,17 +26,19 @@ const bundle = await build({
 		build.onResolve({ filter: /^@\/(?:app|project-session)\.ts$/ }, () => ({ path: 'app', namespace: 'platform' }));
 		build.onResolve({ filter: /(?:effect-definitions|native-effects[\\/]definitions)\.[jt]s$/ }, () => ({ path: 'effects', namespace: 'platform' }));
 		build.onResolve({ filter: /^@\/ui\.ts$/ }, () => ({ path: 'ui', namespace: 'platform' }));
-		build.onLoad({ filter: /.*/, namespace: 'platform' }, ({ path }) => ({ contents: {
+		build.onLoad({ filter: /.*/, namespace: 'platform' }, ({ path }) => ({ resolveDir: directory, contents: {
 			preferences: "import { ref } from 'vue'; export const preferences = { r: { showAdvancedParameters: ref(false) } };",
 			app: `
 				import { ref, shallowReactive } from 'vue';
-				const customResolutions = shallowReactive(new Map());
+				import { DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
+				const resolutionSettings = shallowReactive(new Map());
 				export const projectSession = {
 					projectContext: { stateManager: { state: { resolution: ref({ width: 1920, height: 1080 }) } } },
 					resolutionFactor: ref(0.5),
 					previewPlayback: { livePreviewEffectSource: ref(null) },
-					getEffectLivePreviewCustomResolution(source) { return customResolutions.get(source.id) ?? null; },
-					setEffectLivePreviewCustomResolution(source, value) { customResolutions.set(source.id, value); },
+					activeEffectLivePreviewResolutionOverride: ref(null),
+					getEffectLivePreviewResolutionSetting(source) { return resolutionSettings.get(source.id) ?? DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING; },
+					setEffectLivePreviewResolutionSetting(source, setting) { resolutionSettings.set(source.id, setting); },
 				};
 				export function useProjectSession() { return projectSession; }
 			`,
@@ -137,6 +139,7 @@ for (const target of ['node', 'layer']) {
 
 // 【プレビューの幅と高さは正の整数の組として確定する】
 // 入力中や不正な値で描画を開始せず、確定した寸法またはプロジェクト設定への復帰時だけ適用する。
+// 自動からカスタムを編集する場合も、現在の入力寸法を初期値にして確定まで自動を維持する。
 test('applies valid preview dimensions together and resets them on following the project', async t => {
 	const effectSource = { type: 'nodesEffectReference', id: 'preview' };
 	const activate = t.mock.fn();
@@ -147,7 +150,7 @@ test('applies valid preview dimensions together and resets them on following the
 	const find = (suffix, current = root) => Object.hasOwn(current.props, `data-test-effect-preview-resolution-${suffix}`) ? current
 		: current.children.map(child => find(suffix, child)).find(result => result != null) ?? null;
 
-	assert.equal(find('mode').props.modelValue, 'project');
+	assert.equal(find('mode').props.modelValue, 'auto');
 	find('mode').props['onUpdate:modelValue']('custom');
 	await nextTick();
 	assert.equal(find('width').props.modelValue, 960);
@@ -157,21 +160,32 @@ test('applies valid preview dimensions together and resets them on following the
 	await nextTick();
 	assert.equal(find('apply').props.disabled, true);
 	find('apply').props.onClick();
-	assert.equal(projectSession.getEffectLivePreviewCustomResolution(effectSource), null);
+	assert.deepEqual(projectSession.getEffectLivePreviewResolutionSetting(effectSource), { mode: 'auto' });
 	assert.equal(activate.mock.callCount(), 0);
 
 	find('height').props['onUpdate:modelValue'](960);
 	await nextTick();
 	assert.equal(find('apply').props.disabled, false);
-	assert.equal(projectSession.getEffectLivePreviewCustomResolution(effectSource), null);
+	assert.deepEqual(projectSession.getEffectLivePreviewResolutionSetting(effectSource), { mode: 'auto' });
 	find('apply').props.onClick();
 	await nextTick();
-	assert.deepEqual(projectSession.getEffectLivePreviewCustomResolution(effectSource), { width: 540, height: 960 });
+	assert.deepEqual(projectSession.getEffectLivePreviewResolutionSetting(effectSource), { mode: 'custom', resolution: { width: 540, height: 960 } });
 	assert.equal(activate.mock.callCount(), 1);
 	projectSession.previewPlayback.livePreviewEffectSource.value = effectSource;
+	find('mode').props['onUpdate:modelValue']('auto');
+	await nextTick();
+	assert.equal(find('width'), null);
+	assert.deepEqual(projectSession.getEffectLivePreviewResolutionSetting(effectSource), { mode: 'auto' });
+	projectSession.activeEffectLivePreviewResolutionOverride.value = { width: 1280, height: 720 };
+	find('mode').props['onUpdate:modelValue']('custom');
+	await nextTick();
+	assert.equal(find('width').props.modelValue, 1280);
+	assert.equal(find('height').props.modelValue, 720);
+	assert.deepEqual(projectSession.getEffectLivePreviewResolutionSetting(effectSource), { mode: 'auto' });
+
 	find('mode').props['onUpdate:modelValue']('project');
 	await nextTick();
 	assert.equal(find('width'), null);
-	assert.equal(projectSession.getEffectLivePreviewCustomResolution(effectSource), null);
+	assert.deepEqual(projectSession.getEffectLivePreviewResolutionSetting(effectSource), { mode: 'project' });
 	assert.equal(activate.mock.callCount(), 1);
 });

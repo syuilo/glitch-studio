@@ -10,6 +10,8 @@ import { genId } from '@gs/shared/utility/id.ts';
 import EventEmitter from 'eventemitter3';
 import { INTERMEDIATE_TEXTURE_FORMAT } from '@gs/shared/types.ts';
 import { createEffectLivePreviewInputs, type EffectLivePreviewParameters } from './effect-live-preview-inputs.ts';
+import { DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING, resolveEffectLivePreviewResolutionOverride } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
+import type { EffectLivePreviewResolutionSetting } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
 import { PendingNodesEffectValues } from './pending-nodes-effect-values.ts';
 import { isNodesEffectValueChange } from './project-change-policy.ts';
 import { changedEffectReferences, diffEffectRegistrationSnapshots } from './effect-registration-changes.ts';
@@ -121,8 +123,8 @@ export type EffectLivePreviewPlacement = {
 	outputPort?: string;
 	params?: EffectLivePreviewParameters;
 	staticSettings?: StaticSettingValues;
-	/** 配置ごとの描画コンテキスト寸法。省略時はプロジェクトの解像度とプレビュー倍率に従う。 */
-	customResolution?: Resolution | null;
+	/** 配置ごとの描画コンテキストの設定。省略時はプレビュー入力に合わせる自動設定を使う。 */
+	resolutionSetting?: EffectLivePreviewResolutionSetting;
 };
 
 export type EffectLivePreviewStatusSource = { type: 'effectLivePreview'; instanceId: string };
@@ -142,6 +144,7 @@ export type EffectLivePreviewManagerEvents = {
 	'cpuPreviewFrame': (ctx: CpuPreviewFrame) => void;
 	'renderDelay': (ctx: { instanceId: string | null; isDelayed: boolean; tilingProgress: EffectRenderTilingProgress | null }) => void;
 	'outputResolution': (ctx: Resolution) => void;
+	'previewInputResolution': (ctx: Resolution | null) => void;
 	'effectState': (ctx: { source: EffectLivePreviewStatusSource; status: EffectPreparationStatus | null }) => void;
 	'renderError': (ctx: { message: string }) => void;
 	'telemetry': (ctx: { fpsAverage: number; gpuAverageFast: number; gpuAverageMedium: number; gpuAverageSlow: number; }) => void;
@@ -166,7 +169,7 @@ export class EffectLivePreviewManager extends EventEmitter<{
 	private transparentTexture: GPUTexture | null = null;
 	private frameScheduler: FrameScheduler;
 	private effectLivePreviewRenderLoop: EffectLivePreviewRenderLoop;
-	private placement: EffectLivePreviewPlacement | null = null;
+	private placement: (EffectLivePreviewPlacement & { resolutionSetting: EffectLivePreviewResolutionSetting }) | null = null;
 	private activeEffect: {
 		lifetime: AbortController;
 		ready: Promise<EffectInstance>;
@@ -348,7 +351,14 @@ export class EffectLivePreviewManager extends EventEmitter<{
 		}
 		const frame = source?.kind === 'frame' ? source.frame : null;
 		const assetTexture = source?.kind === 'asset' ? this.assetTextures.textures.get(source.assetId) ?? null : null;
-		if (this.previewImage.update(frame, assetTexture) && this.activeEffect?.inputs.usesImage === true) this.initializePlacement();
+		const previousInputResolution = this.previewImage.inputResolution;
+		const imageBindingResolutionChanged = this.previewImage.update(frame, assetTexture);
+		const inputResolution = this.previewImage.inputResolution;
+		const inputResolutionChanged = previousInputResolution !== inputResolution;
+		if (inputResolutionChanged) this.emit('ev', { type: 'previewInputResolution', ctx: inputResolution });
+		// 自動では画像を参照しないEffectも入力寸法で描画する。同じ寸法の映像フレームでは履歴を維持する。
+		if ((inputResolutionChanged && this.placement?.resolutionSetting.mode === 'auto')
+			|| (imageBindingResolutionChanged && this.activeEffect?.inputs.usesImage === true)) this.initializePlacement();
 	}
 
 	public updatePointerPosition(newPointerPosition: { x: number; y: number }, stroke: EffectLivePreviewPointerStroke | null = null) {
@@ -383,7 +393,7 @@ export class EffectLivePreviewManager extends EventEmitter<{
 	public updateDynamicOptions(newOptions: Partial<EffectLivePreviewManagerDynamicOptions>) {
 		const previous = this.dynamicOptions;
 		this.dynamicOptions = { ...previous, ...newOptions };
-		const contextResolutionChanged = this.placement?.customResolution == null
+		const contextResolutionChanged = this.getPlacementResolutionOverride() == null
 			&& (Object.hasOwn(newOptions, 'resolution') || Object.hasOwn(newOptions, 'resolutionScale'));
 		let reinitialize = contextResolutionChanged;
 		if (Object.hasOwn(newOptions, 'nodesEffects') || Object.hasOwn(newOptions, 'customShaderEffects')) {
@@ -457,9 +467,9 @@ export class EffectLivePreviewManager extends EventEmitter<{
 		if (this.activeEffect?.inputs.updateParameters(params) !== true) this.initializePlacement();
 	}
 
-	public updateEffectLivePreviewResolution(customResolution: Resolution | null) {
+	public updateEffectLivePreviewResolution(resolutionSetting: EffectLivePreviewResolutionSetting) {
 		if (this.placement == null) return;
-		this.placement = { ...this.placement, customResolution };
+		this.placement = { ...this.placement, resolutionSetting };
 		this.initializePlacement();
 	}
 
@@ -467,7 +477,7 @@ export class EffectLivePreviewManager extends EventEmitter<{
 		this.stopRenderLoop();
 		// 初期設定の通知が購読開始より早い場合や、同じ寸法の配置へ切り替えた場合にも、最初の描画で寸法を通知する。
 		this.displayedResolution = null;
-		this.placement = placement;
+		this.placement = { ...placement, resolutionSetting: placement.resolutionSetting ?? DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING };
 		this.effectLivePreviewStatusInstanceId = statusInstanceId;
 		this.initializePlacement();
 		if (this.activeEffect != null) this.effectLivePreviewRenderLoop.start();
@@ -486,11 +496,15 @@ export class EffectLivePreviewManager extends EventEmitter<{
 		this.emit('ev', { type: 'effectState', ctx: { source: { type: 'effectLivePreview', instanceId: this.effectLivePreviewStatusInstanceId! }, status: null } });
 	}
 
+	private getPlacementResolutionOverride(): Resolution | null {
+		return this.placement == null ? null : resolveEffectLivePreviewResolutionOverride(this.placement.resolutionSetting, this.previewImage.inputResolution);
+	}
+
 	private getPlacementResolutionOptions() {
-		const customResolution = this.placement?.customResolution;
-		return customResolution == null
+		const resolutionOverride = this.getPlacementResolutionOverride();
+		return resolutionOverride == null
 			? { resolution: this.dynamicOptions.resolution, resolutionScale: this.dynamicOptions.resolutionScale }
-			: { resolution: customResolution, resolutionScale: 1 };
+			: { resolution: resolutionOverride, resolutionScale: 1 };
 	}
 
 	private initializePlacement() {
@@ -518,11 +532,11 @@ export class EffectLivePreviewManager extends EventEmitter<{
 		} : null;
 		let previousStatus: EffectPreparationStatus | null = null;
 		const maxDimension = this.gpuDevice.limits?.maxTextureDimension2D;
-		const customResolution = placement.customResolution;
+		const resolutionOverride = this.getPlacementResolutionOverride();
 		// 出力未接続でも描画コンテキストの寸法でCanvasを確保するため、GPUの上限を先に確認する。
-		const ready = customResolution != null && maxDimension != null
-			&& (customResolution.width > maxDimension || customResolution.height > maxDimension)
-			? Promise.reject(new Error(`Preview resolution exceeds ${maxDimension}: ${customResolution.width} × ${customResolution.height}`))
+		const ready = resolutionOverride != null && maxDimension != null
+			&& (resolutionOverride.width > maxDimension || resolutionOverride.height > maxDimension)
+			? Promise.reject(new Error(`Preview resolution exceeds ${maxDimension}: ${resolutionOverride.width} × ${resolutionOverride.height}`))
 			: createEffectInstance({
 				effectSource: placement.effectSource, definitions: this.definitions, inputs: inputs.inputs, staticSettings: placement.staticSettings,
 				usedOutputPorts: new Set(port == null ? [] : [port]), ...this.getPlacementResolutionOptions(),

@@ -124,6 +124,7 @@ const appBundle = await build({
 					import { applyRendererProjectChanges } from '@gs/glitch-studio_shared/project/renderer-state.ts';
 					export class EffectLivePreviewManagerController {
 						isReady = ref(false); errorMessage = ref(null); canvasRevision = ref(0);
+						previewInputResolution = ref(null);
 						frameCacheUsageRatio = ref(null);
 						updates = []; renders = []; lifecycle = [];
 						highResolutionAnalysisRequests = [];
@@ -155,9 +156,9 @@ const appBundle = await build({
 							const next = applyRendererProjectChanges({ functionCurves: this.options.functionCurves, customShaderEffects: this.options.customShaderEffects, nodesEffects: this.options.nodesEffects, timelineScenes: this.options.timelineScenes ?? [] }, patch);
 							Object.assign(this.options, this.timeline ? next : { functionCurves: next.functionCurves, customShaderEffects: next.customShaderEffects, nodesEffects: next.nodesEffects });
 						}
-						startEffectLivePreviewRenderLoop(effectSource, params, customResolution) { this.lifecycle.push('start'); this.livePreviewPlacement = deepClone({ effectSource, params, customResolution }); }
+						startEffectLivePreviewRenderLoop(effectSource, params, resolutionSetting) { this.lifecycle.push('start'); this.livePreviewPlacement = deepClone({ effectSource, params, resolutionSetting }); }
 						updateEffectLivePreviewParamValues(params) { this.livePreviewPlacement.params = deepClone(params); }
-						async updateEffectLivePreviewResolution(customResolution) { this.livePreviewPlacement.customResolution = deepClone(customResolution); }
+						async updateEffectLivePreviewResolution(resolutionSetting) { this.livePreviewPlacement.resolutionSetting = deepClone(resolutionSetting); }
 						stopRenderLoop() { this.lifecycle.push('stop'); }
 						setPreviewInput() {}
 						renderTimelineAt(time) { this.renders.push(time); }
@@ -172,7 +173,7 @@ const appBundle = await build({
 							if (refresh) { this.analysisRefreshes++; await this.waveformDisplayDelay?.(); }
 						}
 						cancelSeek() {}
-						disposeManager() { this.generation++; this.lifecycle.push('dispose'); this.isReady.value = false; }
+						disposeManager() { this.generation++; this.lifecycle.push('dispose'); this.isReady.value = false; this.previewInputResolution.value = null; }
 					}
 					export class TimelineRendererManagerController extends EffectLivePreviewManagerController { timeline = true; }
 					` : args.path.endsWith('.vue') ? `export default { name: '${args.path.split('/').at(-1)}' };` : `
@@ -1039,7 +1040,7 @@ test('keeps shader preview overrides across preview switches and removes incompa
 	const params = { amount: { inputSource: 'expression', expression: '0.5' } };
 	projectSession.startCustomShaderEffectLivePreview(id);
 	assert.equal(projectSession.activePreviewRenderer.value, controller);
-	assert.deepEqual(controller.livePreviewPlacement, { effectSource: { type: 'customShaderEffectReference', id }, params: {}, customResolution: null });
+	assert.deepEqual(controller.livePreviewPlacement, { effectSource: { type: 'customShaderEffectReference', id }, params: {}, resolutionSetting: { mode: 'auto' } });
 	const startCount = controller.lifecycle.filter(event => event === 'start').length;
 	projectSession.updateCustomShaderEffectLivePreviewParamValues(id, params);
 	assert.deepEqual(controller.livePreviewPlacement.params, params);
@@ -1064,7 +1065,8 @@ test('keeps shader preview overrides across preview switches and removes incompa
 });
 
 // 【プレビュー解像度はEffectごとに保持し、対象変更やWorker再生成で復元する】
-// 同じIDを持つNodes EffectとCustom Shader Effectでも設定を共有せず、Timelineと保存データには混ざらない。
+// 同じIDを持つNodes EffectとCustom Shader Effectでも異なるモードを選べる。Workerの再生成後は自動を維持し、
+// 新しい入力の寸法が届いてから原寸を使う。明示したプロジェクト追従も再選択時に保持し、Timelineと保存データには混ざらない。
 test('restores per-effect preview resolutions without changing project resolution', async t => {
 	setup(t);
 	const customShaderEffect = evaluate(appBundle).createProjectCustomShaderEffect([]);
@@ -1077,20 +1079,27 @@ test('restores per-effect preview resolutions without changing project resolutio
 	}), { fileName: 'preview-resolution.gsproj' });
 	await startActiveProjectSession(projectSession);
 	const { effectLivePreviewManagerController, timelineRendererManagerController } = projectSession;
-	const nodesEffectResolution = { width: 240, height: 480 };
-	const customShaderEffectResolution = { width: 800, height: 450 };
-	projectSession.setEffectLivePreviewCustomResolution(nodesEffectSource, nodesEffectResolution);
-	projectSession.setEffectLivePreviewCustomResolution(customShaderEffectSource, customShaderEffectResolution);
-	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.customResolution, nodesEffectResolution);
+	const nodesEffectResolution = { mode: 'custom', resolution: { width: 240, height: 480 } };
+	const customShaderEffectResolution = { mode: 'auto' };
+	projectSession.setEffectLivePreviewResolutionSetting(nodesEffectSource, nodesEffectResolution);
+	projectSession.setEffectLivePreviewResolutionSetting(customShaderEffectSource, customShaderEffectResolution);
+	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.resolutionSetting, nodesEffectResolution);
 	projectSession.startCustomShaderEffectLivePreview(id);
-	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.customResolution, customShaderEffectResolution);
+	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.resolutionSetting, customShaderEffectResolution);
+	effectLivePreviewManagerController.previewInputResolution.value = { width: 1280, height: 720 };
+	assert.deepEqual(projectSession.activeEffectLivePreviewResolutionOverride.value, { width: 1280, height: 720 });
 	await projectSession.suspendPreview();
 	await projectSession.resumePreview();
-	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.customResolution, customShaderEffectResolution);
+	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.resolutionSetting, customShaderEffectResolution);
+	assert.equal(projectSession.activeEffectLivePreviewResolutionOverride.value, null);
 	projectSession.startNodesEffectLivePreview(id);
-	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.customResolution, nodesEffectResolution);
-	projectSession.setEffectLivePreviewCustomResolution(nodesEffectSource, null);
-	assert.equal(effectLivePreviewManagerController.livePreviewPlacement.customResolution, null);
+	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.resolutionSetting, nodesEffectResolution);
+	projectSession.setEffectLivePreviewResolutionSetting(nodesEffectSource, { mode: 'project' });
+	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.resolutionSetting, { mode: 'project' });
+	projectSession.startCustomShaderEffectLivePreview(id);
+	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.resolutionSetting, customShaderEffectResolution);
+	projectSession.startNodesEffectLivePreview(id);
+	assert.deepEqual(effectLivePreviewManagerController.livePreviewPlacement.resolutionSetting, { mode: 'project' });
 	assert.deepEqual(timelineRendererManagerController.options.resolution, { width: 640, height: 480 });
 	assert.deepEqual(projectSession.projectContext.stateManager.state.resolution.value, { width: 640, height: 480 });
 	assert.equal(projectSession.hasUnsavedChanges.value, false);

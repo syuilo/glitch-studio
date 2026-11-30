@@ -1,6 +1,7 @@
 import { computed, readonly, ref, shallowRef, watch } from 'vue';
 import { deepClone } from '@gs/shared/utility/deep-clone.ts';
-import type { Resolution } from '@gs/shared/resolution.ts';
+import { DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
+import type { EffectLivePreviewResolutionSetting } from '@gs/glitch-studio_shared/effect-live-preview-resolution.ts';
 import { getTimelinePreviewFrameIndex, getTimelinePreviewFrameTime } from '@gs/glitch-studio_shared/timeline-preview-frame.ts';
 import type { TimelinePreviewSeekMode } from '@gs/glitch-studio_shared/timeline-preview-frame.ts';
 import type { EffectLivePreviewSource, EffectLivePreviewParamValues } from './types/effect-live-preview.ts';
@@ -49,7 +50,7 @@ export class PreviewPlaybackController {
 		private readonly getDuration: () => number = () => Infinity,
 		private readonly audio?: TimelineAudio,
 		private readonly onEffectLivePreviewInputsChanged?: (effectSource: EffectLivePreviewSource, params: EffectLivePreviewParamValues) => void,
-		private readonly getEffectLivePreviewCustomResolution?: (effectSource: EffectLivePreviewSource) => Resolution | null,
+		private readonly getEffectLivePreviewResolutionSetting?: (effectSource: EffectLivePreviewSource) => EffectLivePreviewResolutionSetting,
 	) {}
 
 	public startEffectLivePreview(effectSource: EffectLivePreviewSource, params: EffectLivePreviewParamValues = {}) {
@@ -338,9 +339,9 @@ export class PreviewPlaybackController {
 	}
 
 	private startEffectLivePreviewRenderLoop(effectSource: EffectLivePreviewSource) {
-		// 対象と解像度を一緒に渡し、切替時やWorkerの再生成時に旧対象の解像度で描画しない。
+		// 対象と解像度の設定を一緒に渡し、切替時やWorkerの再生成時もその対象の設定で描画する。
 		this.effectLivePreviewRenderer.startEffectLivePreviewRenderLoop(
-			effectSource, this.effectLivePreviewParams, this.getEffectLivePreviewCustomResolution?.(effectSource) ?? null,
+			effectSource, this.effectLivePreviewParams, this.getEffectLivePreviewResolutionSetting?.(effectSource) ?? DEFAULT_EFFECT_LIVE_PREVIEW_RESOLUTION_SETTING,
 		);
 	}
 

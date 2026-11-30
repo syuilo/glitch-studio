@@ -20,7 +20,7 @@ const reference = { type: 'customShaderEffectReference', id: 'shared' };
 const graph = source => ({ ...definition, nodes: [{ id: 'child', effectSource: source, params: {} }],
 	outputSources: { scalar: { nodeId: 'child', outputPort: 'scalar' }, color: { nodeId: 'child', outputPort: 'color' } } });
 
-async function fixture(t, implementation) {
+async function fixture(t, implementation, assets = []) {
 	const { device, texture } = gpuFixture();
 	const submitted = [];
 	const errors = [];
@@ -30,7 +30,7 @@ async function fixture(t, implementation) {
 		gpuDevice: device, canvasOutput: { format: 'rgba8unorm', colorSpace: 'srgb' }, gpuContext: { canvas: { width: 2, height: 1 }, configure() {}, getCurrentTexture: texture },
 		frameScheduler: { now: () => clock, requestFrame(callback) { frame = callback; return 1; }, cancelFrame() {} },
 		nativeEffectDefinitions: { shared: definition }, nativeEffectImplementations: { shared: implementation },
-	}, { enable32bitDataTextures: false, effectRenderTiling: { mode: 'disabled' }, enableStats: false, enableWaveformAndHistogram: false }, { assets: [] });
+	}, { enable32bitDataTextures: false, effectRenderTiling: { mode: 'disabled' }, enableStats: false, enableWaveformAndHistogram: false }, { assets });
 	t.after(() => manager.destroy());
 	manager.on('ev', event => { if (event.type === 'renderError') errors.push(event.ctx.message); });
 	manager.updateDynamicOptions({ resolution: { width: 5, height: 3 },
@@ -151,24 +151,75 @@ test('renders placement-specific preview dimensions and falls back to current pr
 		assert.deepEqual(outputSizes.at(-1), { width, height });
 	};
 	f.manager.updateDynamicOptions({ resolutionScale: 0.5 });
-	f.manager.startEffectLivePreview({ effectSource: reference, customResolution: { width: 4, height: 9 } });
+	f.manager.startEffectLivePreview({ effectSource: reference, resolutionSetting: { mode: 'custom', resolution: { width: 4, height: 9 } } });
 	await f.frame(25);
 	assertSize(4, 9);
 
 	f.manager.updateDynamicOptions({ resolution: { width: 24, height: 16 }, resolutionScale: 0.25 });
 	await f.frame(50);
 	assertSize(4, 9);
-	f.manager.updateEffectLivePreviewResolution({ width: 10, height: 7 });
+	f.manager.updateEffectLivePreviewResolution({ mode: 'custom', resolution: { width: 10, height: 7 } });
 	await f.frame(75);
 	assertSize(10, 7);
-	f.manager.updateEffectLivePreviewResolution(null);
+	f.manager.updateEffectLivePreviewResolution({ mode: 'project' });
 	await f.frame(100);
 	assertSize(6, 4);
 
-	f.manager.updateEffectLivePreviewResolution({ width: 4, height: 9 });
+	f.manager.updateEffectLivePreviewResolution({ mode: 'custom', resolution: { width: 4, height: 9 } });
 	f.manager.startEffectLivePreview({ effectSource: { type: 'nodesEffectReference', id: 'shared' } });
 	await f.frame(125);
 	assertSize(6, 4);
+	assert.deepEqual(f.errors, []);
+});
+
+// 【既定の自動解像度は入力画像や映像の実寸に追従し、入力を外すと描画基準をプロジェクトに戻す】
+// 画像が公開パラメータに接続されていなくても自動解像度に使う。同寸法のフレームは配置を作り直さず、
+// 実際の1×1画像も入力のない場合に貸し出す透明Textureと区別する。
+test('tracks native asset and frame dimensions by default and respects the project mode', async t => {
+	const originalDecoder = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+	globalThis.createImageBitmap = async () => ({ width: 16, height: 9, close() {} });
+	t.after(() => {
+		if (originalDecoder == null) delete globalThis.createImageBitmap;
+		else Object.defineProperty(globalThis, 'createImageBitmap', originalDecoder);
+	});
+	const asset = { id: 'image', fileDataType: 'image/png', fileData: new Blob() };
+	const f = await fixture(t, null, [asset]);
+	const inputResolutions = [];
+	f.manager.on('ev', event => { if (event.type === 'previewInputResolution') inputResolutions.push(event.ctx); });
+	const latestTexture = () => f.submitted.at(-1).texture;
+	const assertSize = (width, height) => assert.deepEqual([latestTexture().width, latestTexture().height], [width, height]);
+	const updateFrame = (displayWidth, displayHeight) => f.manager.updatePreviewImage({
+		kind: 'frame', frame: { displayWidth, displayHeight, close() {} },
+	});
+
+	f.manager.updateDynamicOptions({ resolutionScale: 0.5 });
+	f.manager.startEffectLivePreview({ effectSource: reference });
+	await f.frame(25);
+	assertSize(3, 2);
+	f.manager.updatePreviewImage({ kind: 'asset', assetId: asset.id });
+	await f.frame(50);
+	assertSize(16, 9);
+	const previousTexture = latestTexture();
+	updateFrame(16, 9);
+	f.manager.updateDynamicOptions({ resolution: { width: 24, height: 16 }, resolutionScale: 0.25 });
+	await f.frame(75);
+	assert.equal(latestTexture(), previousTexture);
+	updateFrame(32, 18);
+	await f.frame(100);
+	assertSize(32, 18);
+	f.manager.updateEffectLivePreviewResolution({ mode: 'project' });
+	await f.frame(125);
+	assertSize(6, 4);
+	f.manager.updateEffectLivePreviewResolution({ mode: 'auto' });
+	await f.frame(150);
+	assertSize(32, 18);
+	updateFrame(1, 1);
+	await f.frame(175);
+	assertSize(1, 1);
+	f.manager.updatePreviewImage(null);
+	await f.frame(200);
+	assertSize(6, 4);
+	assert.deepEqual(inputResolutions, [{ width: 16, height: 9 }, { width: 32, height: 18 }, { width: 1, height: 1 }, null]);
 	assert.deepEqual(f.errors, []);
 });
 
