@@ -275,7 +275,36 @@ async function checkCanceledMainInitialization() {
 		'main thread destroys a GPU device returned after the element was removed');
 }
 
+async function checkContentBoxResizeFallback() {
+	const devicePixelContentBoxSize = Object.getOwnPropertyDescriptor(ResizeObserverEntry.prototype, 'devicePixelContentBoxSize');
+	const observe = ResizeObserver.prototype.observe;
+	delete ResizeObserverEntry.prototype.devicePixelContentBoxSize;
+	ResizeObserver.prototype.observe = function (target, options) {
+		if (options?.box === 'device-pixel-content-box') throw new TypeError('Unsupported ResizeObserver box');
+		return observe.call(this, target, options);
+	};
+	try {
+		for (const name of ['test', 'mainclock']) {
+			const element = await mount(name);
+			const initial = observeRenderer(element).lastCompleted.resolution;
+			const { resolution: resized } = await rendered(element, () => {
+				element.style.width = '160px';
+				element.style.height = '80px';
+			}, ({ resolution }) => resolution.width === Math.round(160 * devicePixelRatio));
+			element.remove();
+			check(initial.width === Math.round(200 * devicePixelRatio) && initial.height === Math.round(100 * devicePixelRatio)
+				&& resized.height === Math.round(80 * devicePixelRatio), element.localName + ' renders and resizes with the content-box fallback');
+		}
+	} finally {
+		ResizeObserver.prototype.observe = observe;
+		if (devicePixelContentBoxSize != null) Object.defineProperty(ResizeObserverEntry.prototype, 'devicePixelContentBoxSize', devicePixelContentBoxSize);
+	}
+}
+
 try {
+	// 【物理ピクセルの監視オプションが未実装でも初回描画とリサイズができる】
+	// WebKitと同様に未対応のbox指定を拒否し、両方の実行先がCSSピクセル寸法から描画解像度を求められることを確認する。
+	await checkContentBoxResizeFallback();
 	const element = await mount('test', { level: 0.5 });
 	check(!crossOriginIsolated, 'runs without cross-origin isolation');
 	let color = await pixel(element, 0.05, 0.05);

@@ -65,7 +65,9 @@ canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0
 					: { width: vertical ? physical.blockSize : physical.inlineSize, height: vertical ? physical.inlineSize : physical.blockSize };
 				this.updateLayout();
 			});
-			this.resizeObserver.observe(canvas, { box: 'device-pixel-content-box' });
+			// WebKitでは未対応のboxを渡すと監視が始まらないため、物理ピクセル寸法を取得できる環境だけで指定する。
+			const observedBox = 'devicePixelContentBoxSize' in ResizeObserverEntry.prototype ? 'device-pixel-content-box' : 'content-box';
+			this.resizeObserver.observe(canvas, { box: observedBox });
 			this.intersectionObserver = new IntersectionObserver(entries => {
 				if (signal.aborted) return;
 				this.visible = entries[0].isIntersecting;
