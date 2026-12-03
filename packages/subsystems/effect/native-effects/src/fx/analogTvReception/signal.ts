@@ -7,6 +7,13 @@ export const activeSamples = 754;
 export const sampleRate = 315e6 / 22;
 export const fieldRate = 60000 / 1001;
 export const filterRadius = 24;
+export const fieldSamples = 262.5 * samplesPerLine;
+export const colorCycleSamples = 4 * fieldSamples;
+export const rasterSamples = rasterLines * samplesPerLine;
+// 先行する80 µsの反射、色差・VSBの2段のFIR、小数遅延の4点補間を覆う。
+const filterMargin = 2 * filterRadius + 4;
+export const transmitPrefix = Math.ceil(80e-6 * sampleRate) + filterMargin;
+export const transmitSamples = transmitPrefix + rasterSamples + Math.ceil(rasterSamples * 500e-6) + filterMargin;
 
 export function fieldTiming(time: number) {
 	const position = time * fieldRate;
@@ -15,8 +22,24 @@ export function fieldTiming(time: number) {
 	// 境界の丸め誤差だけを吸収し、59.94 fpsで同じフィールドを二度表示するのを防ぐ。
 	const field = Math.abs(position - nearest) <= 2 * Number.EPSILON * Math.abs(position) ? nearest : Math.floor(position);
 	const parity = field & 1;
-	// フィールド先頭の1/4周期単位の位相から、先行する半ラインの位相を引く。
-	return { fieldSeed: field >>> 0, parity, carrierQuarter: ((field % 4 - parity) * 3) & 3 };
+	// 奇数フィールドの作業領域は、フィールド境界の半ライン前にある水平原点から始まる。
+	return { fieldSeed: field >>> 0, parity, startSample: field * fieldSamples - parity * samplesPerLine / 2 };
+}
+
+/** 同じ入力画像から4フィールドの連続放送を合成する。GPUへは短い整数だけを渡す。 */
+export function transmitterOrigin(startSample: number) {
+	return ((startSample - transmitPrefix) % colorCycleSamples + colorCycleSamples) % colorCycleSamples;
+}
+
+export function interferingStationClock(startSample: number, frequencyOffsetHz: number, clockOffsetPpm: number) {
+	const rateError = clockOffsetPpm * 1e-6;
+	const slip = startSample * rateError;
+	const carrierTurns = startSample / sampleRate * frequencyOffsetHz;
+	return {
+		origin: transmitterOrigin(startSample + Math.floor(slip)),
+		fraction: slip - Math.floor(slip), rateError,
+		phase: carrierTurns - Math.floor(carrierTurns), turnsPerSample: frequencyOffsetHz / sampleRate,
+	};
 }
 
 // 送信VSBと受信IFの規格に沿った近似応答を、独立した複素FIRへ変換する。
