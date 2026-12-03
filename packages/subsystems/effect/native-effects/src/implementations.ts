@@ -1,4 +1,5 @@
 import adaptiveBlockGlitch from './fx/adaptiveBlockGlitch/_impl_.ts';
+import analogTvReception from './fx/analogTvReception/_impl_.ts';
 import angularBlur from './fx/angularBlur/_impl_.ts';
 import applyLut from './fx/applyLut/_impl_.ts';
 import audioSpectrogram from './fx/audioSpectrogram/_impl_.ts';
@@ -191,6 +192,7 @@ import type { NativeEffectImplementation } from '@gs/subsystems_effect_renderer/
 
 export const nativeEffectImplementations = {
 	adaptiveBlockGlitch,
+	analogTvReception,
 	angularBlur,
 	applyLut,
 	audioSpectrogram,

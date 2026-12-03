@@ -1,4 +1,5 @@
 import adaptiveBlockGlitch from './fx/adaptiveBlockGlitch/_def_.ts';
+import analogTvReception from './fx/analogTvReception/_def_.ts';
 import angularBlur from './fx/angularBlur/_def_.ts';
 import applyLut from './fx/applyLut/_def_.ts';
 import audioSpectrogram from './fx/audioSpectrogram/_def_.ts';
@@ -190,6 +191,7 @@ import zoomTransition from './fx/zoomTransition/_def_.ts';
 
 export const nativeEffectDefinitions = {
 	adaptiveBlockGlitch,
+	analogTvReception,
 	angularBlur,
 	applyLut,
 	audioSpectrogram,
