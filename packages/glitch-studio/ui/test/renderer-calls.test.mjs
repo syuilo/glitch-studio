@@ -156,6 +156,7 @@ async function fixture(t, options = {}) {
 function setInitialAssets(initialOptions, assets) { initialOptions.resources.assets = structuredClone(assets); }
 
 class LiveVideoElement extends EventTarget {
+	loop = false;
 	requestVideoFrameCallback() { return 1; }
 	cancelVideoFrameCallback() {}
 	async play() {}
@@ -300,6 +301,16 @@ test('falls back to video and stops device streams that arrive after deselection
 	assert.equal(lateStream.getTracks()[0].readyState, 'ended');
 	assert.equal(controller.previewMediaError.value, null);
 	assert.equal(instances[0].capturePorts.length, 0);
+});
+
+// 【プレビュー入力の動画素材は末尾から先頭に戻って再生を続ける】
+// ブラウザーの既定では末尾で停止するため、素材を選んだ時点で動画要素のループを有効にする。
+test('enables loop playback for the selected preview video asset', async t => {
+	const { controller } = await fixture(t, { videoElement: LiveVideoElement });
+	const asset = { id: 'video', name: 'Video', fileDataType: 'video/mp4',
+		fileData: { url: 'app://external-assets/video', size: 100, error: null } };
+	controller.setPreviewInput({ kind: 'asset', asset });
+	assert.equal(controller.previewMediaElement.value.loop, true);
 });
 
 // 【素材のシークを音声入力に伝え、ソースを切り替えたら古いメディアを解放する】
