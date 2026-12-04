@@ -302,6 +302,7 @@ export class EffectLivePreviewManagerController extends RendererManagerControlle
 		};
 		if (video != null) {
 			video.playsInline = true;
+			video.loop = isVideo;
 			frameCallback = video.requestVideoFrameCallback(onVideoFrame);
 			video.addEventListener('loadeddata', sendFrame);
 			video.addEventListener('seeked', sendFrame);
