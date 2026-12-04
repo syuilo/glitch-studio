@@ -12,6 +12,7 @@ export const VHS_SIGNAL = {
 	activeDuration: 51.5e-6,
 	basebandSamples: 512,
 	rfSamples: 2048,
+	receptionProbesPerLine: 64,
 	fmBlackFrequency: 3.4e6 + 0.4 / 1.4 * 1e6,
 	fmDeviation: 1e6 / 1.4,
 	fmReferenceFrequency: 3.9e6,

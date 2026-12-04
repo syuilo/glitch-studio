@@ -8,6 +8,9 @@ struct Uniforms {
 	noiseAmplitude: f32,
 	chromaCorrection: f32,
 	timeBaseCorrection: f32,
+	verticalSyncRecovery: u32,
+	blueBackOnSignalLoss: u32,
+	freeRunningVerticalOffset: f32,
 	seed: u32,
 	fieldSeed: u32,
 	tapeCell: u32,
@@ -38,6 +41,12 @@ struct LineState {
 @group(0) @binding(11) var<storage, read_write> filters: array<vec4f>;
 @group(0) @binding(12) var<storage, read_write> surfaceSamples: array<vec4f>; // recorded RF index, RF envelope, separation, inverse-map validity
 @group(0) @binding(13) var<storage, read_write> spacingFilters: array<f32>;
+struct FieldReception {
+	verticalOffsetLines: f32,
+	showBlueBack: u32,
+}
+@group(0) @binding(14) var<storage, read_write> fieldReception: FieldReception;
+@group(0) @binding(15) var<storage, read_write> uncompensatedFmPower: array<f32>;
 
 const TAU: f32 = 6.283185307179586;
 

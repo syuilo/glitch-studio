@@ -23,9 +23,15 @@ fn sampleLine(line: u32, horizontal: f32) -> vec4f {
 
 @fragment
 fn fs(@location(0) position: vec2f) -> @location(0) vec4f {
+	if (fieldReception.showBlueBack != 0u) { return vec4f(0.0, 0.0, 1.0, 1.0); }
 	let uv = position * vec2f(0.5, -0.5) + 0.5;
 	let vertical = clamp(uv.y * f32(ACTIVE_LINE_COUNT) - 0.5, 0.0, f32(ACTIVE_LINE_COUNT - 1u));
-	let upper = u32(vertical) + ACTIVE_LINE_START;
-	let lower = min(upper + 1u, ACTIVE_LINE_START + ACTIVE_LINE_COUNT - 1u);
-	return mix(sampleLine(upper, uv.x), sampleLine(lower, uv.x), fract(vertical));
+	// 受像側の表示窓はブランキングを含むフィールド全体を横切る。
+	// 現在のフィールドを周期延長し、末尾の半ラインだけは0.5Hで先頭へ繋ぐ。
+	let scan = vertical + f32(ACTIVE_LINE_START) + fieldReception.verticalOffsetLines;
+	let wrapped = scan - floor(scan / FIELD_LINE_COUNT) * FIELD_LINE_COUNT;
+	let upper = u32(wrapped);
+	let lower = (upper + 1u) % LINE_COUNT;
+	let fraction = fract(wrapped) / min(1.0, FIELD_LINE_COUNT - f32(upper));
+	return mix(sampleLine(upper, uv.x), sampleLine(lower, uv.x), fraction);
 }

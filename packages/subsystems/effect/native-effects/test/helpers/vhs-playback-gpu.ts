@@ -5,7 +5,7 @@ import vertexCode from '@gs/shared/gpu/vertex.wgsl?raw';
 import { constantShaderInput, textureShaderInput, type ShaderInputSampling } from '@gs/shared/gpu/shader-input.ts';
 import type { NativeParameterValues } from '../../src/multipass.ts';
 import { INTERMEDIATE_TEXTURE_FORMAT } from '@gs/shared/types.ts';
-import { VHS_TAPE } from '../../src/fx/vhsPlayback/signal.ts';
+import { VHS_SIGNAL, VHS_TAPE } from '../../src/fx/vhsPlayback/signal.ts';
 import { checkHeadSpacingOnGpu } from './vhs-head-spacing-gpu.ts';
 
 const implementation = nativeEffectProbe(definition, implementationNative);
@@ -152,6 +152,84 @@ export async function run() {
 		}
 		assert(difference / (64 * 48 * 3) < 0.035, 'resolution-independent signal model');
 		checks.push('resolution-independent signal');
+
+		// 【同期区間にかかった傷でだけ画面全体がロールする】
+		// 有効映像の横帯と区別するため、半透明の横線の表示位置を走査行単位で測る。
+		const fieldView = createEffect(8, VHS_SIGNAL.activeLineCount);
+		const stripeImage = field(8, 240, 4, (_x, y) => {
+			const coverage = y >= 100 && y < 110 ? 0.75 : 0.25;
+			return [0.5 * coverage, 0.5 * coverage, 0.5 * coverage, coverage];
+		});
+		const stripeStart = (pixels: Float32Array) => {
+			for (let y = 0; y < 240; y++) if (pixels[(y * 8 + 4) * 4 + 3] > 0.5) return y;
+			throw new Error('vertical reference stripe missing');
+		};
+		const damageBand = (first: number, count: number) => field(1, 525, 1, (_x, y) => [Number(y >= first && y < first + count)], { wrapMode: 'transparent' });
+		const syncDamage = damageBand(0, 8);
+		const fieldSettings = { ...clean, input: stripeImage, time: 15.25 / VHS_SIGNAL.fieldRate, verticalHoldOffset: 1, dropoutCompensation: true };
+		const syncLossSettings = { ...fieldSettings, tapeDamage: syncDamage };
+		const locked = await fieldView(fieldSettings);
+		equal(locked, await fieldView({ ...fieldSettings, verticalSyncRecovery: false }), 'clean field locks to its recorded start');
+		assert(stripeStart(await fieldView({ ...fieldSettings, tapeDamage: damageBand(40, 8) })) === 100, 'active picture damage preserves vertical lock');
+		const rolling = await fieldView(syncLossSettings);
+		assert(stripeStart(rolling) === 166, 'vertical sync loss rolls at the receiver frequency offset');
+		assert(stripeStart(await fieldView({ ...syncLossSettings, verticalSyncRecovery: false })) === 100, 'fixed framing during sync loss');
+		checks.push('field lock depends on the demodulated vertical sync interval');
+
+		// 【同期列の先頭が欠ければ、後から読めたパルス位置で捕捉する】
+		// 同期の有無だけで出力を切り替え、検出位置を固定値にする実装を検出する。
+		const lateLock = await fieldView({ ...fieldSettings, tapeDamage: damageBand(0, 2), dropoutCompensation: false });
+		assert(stripeStart(lateLock) === 99, 'one missing line delays the detected field start by one line');
+		checks.push('partial sync train sets measured display origin');
+
+		// 【自走の向きと速度は周波数差で決まり、損傷を通過すると同期を再捕捉する】
+		// 描画回数に依存した位相蓄積や、シーク後にも残る同期外れを検出する。
+		assert(stripeStart(await fieldView({ ...syncLossSettings, verticalHoldOffset: -1 })) === 34, 'negative offset reverses roll');
+		assert(stripeStart(await fieldView({ ...syncLossSettings, time: 16.25 / VHS_SIGNAL.fieldRate })) === 170, 'adjacent fields advance by the beat frequency');
+		assert(stripeStart(await fieldView({ ...syncLossSettings, time: 8.25 })) === 100, 'reacquires after the finite defect');
+		equal(rolling, await fieldView(syncLossSettings, 123), 'vertical phase survives seeking');
+		checks.push('signed free-running clock and deterministic reacquisition');
+
+		// 【画面の継ぎ目には垂直ブランキングが通り、被覆率は表示位置に追従する】
+		// 有効240行だけを循環させる処理や、透明画像に不透明な黒帯を描く処理を検出する。
+		const blankPixel = (56 * 8 + 4) * 4;
+		checkColor(rolling, [0, 0, 0, 0], 'transparent vertical blanking', blankPixel);
+		checkColor(await fieldView({ ...syncLossSettings, alphaMode: 'opaque' }), [0, 0, 0, 1], 'opaque vertical blanking', blankPixel, 0.01);
+		checks.push('vertical blanking and premultiplied coverage during roll');
+
+		// 【黒い録画と、振幅が弱くても水平同期を読める録画は再生を続ける】
+		// 画素の明るさやFM包絡だけに依存する判定では、正常な映像まで青くなる。
+		const blackRecording = { ...clean, input: color([0, 0, 0, 1]) };
+		for (const headContact of [1, 0.10]) {
+			const weakRecording = { ...blackRecording, headContact };
+			equal(await render({ ...weakRecording, blueBackOnSignalLoss: true }), await render(weakRecording), 'readable black recording stays visible');
+		}
+		checks.push('readable horizontal sync preserves a weak black recording');
+
+		// 【垂直同期の消失や局所的な欠損では、縦ロールとノイズ帯をそのまま表示する】
+		// 垂直同期のロック状態や傷の有無を直接ミュート判定に流用しないことを確認する。
+		equal(rolling, await fieldView({ ...syncLossSettings, blueBackOnSignalLoss: true }), 'vertical roll remains visible with blue back enabled');
+		const localDamage = { ...fieldSettings, tapeDamage: damageBand(150, 24) };
+		equal(await fieldView(localDamage), await fieldView({ ...localDamage, blueBackOnSignalLoss: true }), 'a local dropout does not mute the field');
+		checks.push('roll and local dropouts survive receiver muting');
+
+		// 【信号を失うと補償・縦ロール・素材の透明度にかかわらず全面が青くなる】
+		// 冒頭だけ無傷のテープでは1H補償が水平同期を複製するため、補償前の検出も必要になる。
+		const isBlueField = (pixels: Float32Array) => pixels.every((value, index) => value === (index % 4 < 2 ? 0 : 1));
+		const erasedField = { ...fieldSettings, blueBackOnSignalLoss: true, tapeDamage: scalar(1) };
+		assert(isBlueField(await fieldView(erasedField)), 'opaque blue covers the rolling transparent image');
+		assert(isBlueField(await fieldView({ ...erasedField, alphaMode: 'opaque', verticalSyncRecovery: false, dropoutCompensation: false, rfNoiseFloor: -12 })), 'strong electrical noise does not prevent blue back');
+		assert(isBlueField(await fieldView({ ...erasedField, tapeDamage: damageBand(22, 503) })), '1H copies cannot hide field-wide loss');
+		checks.push('field-wide RF and sync loss gives solid opaque blue');
+
+		// 【信号の回復・設定の切替・シークは現在のフィールドだけで決まる】
+		// 一度ミュートした状態が次の正常なフィールドや、機能をオフにした描画に残ることを防ぐ。
+		const finiteErasure = { ...erasedField, tapeDamage: damageBand(0, 525) };
+		assert(isBlueField(await fieldView(finiteErasure)), 'finite erasure mutes');
+		equal(await fieldView({ ...finiteErasure, time: 8.25 }), await fieldView({ ...fieldSettings, time: 8.25 }), 'passing the defect restores playback');
+		assert(isBlueField(await fieldView(finiteErasure, 100)), 'seeking back to erasure mutes again');
+		assert(!isBlueField(await fieldView({ ...finiteErasure, blueBackOnSignalLoss: false })), 'turning blue back off restores the damaged image');
+		checks.push('blue back clears on recovery and replays after seeking');
 
 		// 【時間軸補正は、復調した同期に基づいて輪郭の水平位置を復元する】
 		// 元の画像へ逆変形をかけるだけの補正や、同期パルスの誤検出を検出する。

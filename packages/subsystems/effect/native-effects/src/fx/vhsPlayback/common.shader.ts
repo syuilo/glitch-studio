@@ -6,8 +6,10 @@ import { VHS_HEAD_SPACING } from './head-spacing.ts';
 // 信号の単位・サンプル数はCPU/GPUで共有し、バッファ配置と同じビルド段階で合成する。
 const constants = Object.entries({
 	RF_SAMPLES: `${VHS_SIGNAL.rfSamples}u`,
+	RECEPTION_PROBES: `${VHS_SIGNAL.receptionProbesPerLine}u`,
 	BASEBAND_SAMPLES: `${VHS_SIGNAL.basebandSamples}u`,
 	LINE_COUNT: `${VHS_SIGNAL.lineCount}u`,
+	FIELD_LINE_COUNT: VHS_SIGNAL.fieldLineCount,
 	ACTIVE_LINE_START: `${VHS_SIGNAL.activeLineStart}u`,
 	ACTIVE_LINE_COUNT: `${VHS_SIGNAL.activeLineCount}u`,
 	LINE_PERIOD: VHS_SIGNAL.linePeriod,

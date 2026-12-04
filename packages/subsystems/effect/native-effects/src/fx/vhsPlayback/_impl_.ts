@@ -2,7 +2,7 @@ import { createShaderBuffer } from '@gs/shared/gpu/shader-buffer.ts';
 import { INTERMEDIATE_TEXTURE_FORMAT } from '@gs/shared/types.ts';
 import { createShaderInputBindings, generateShaderInputs, inputUvScale } from '@gs/shared/gpu/shader-input.ts';
 import { bindParameterValues, beginOutputPass } from '../../multipass.ts';
-import commonCode, { uniforms as commonCodeUniforms } from './common.shader.ts?shader';
+import commonCode, { uniforms as commonCodeUniforms, storages as commonCodeStorages } from './common.shader.ts?shader';
 import { createVhsFilterCoefficients, createVhsTapeSurfaceMapping, createVhsTransport, VHS_SIGNAL, VHS_TAPE } from './signal.ts';
 import { createVhsHeadSpacingFilters } from './head-spacing.ts';
 import recordCode from './record.wgsl?raw';
@@ -67,13 +67,15 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			createBuffer(12, rfCount * 16);
 			const spacing = createVhsHeadSpacingFilters();
 			device.queue.writeBuffer(createBuffer(13, spacing.byteLength), 0, spacing);
+			createBuffer(14, commonCodeStorages.fieldReception.byteLength);
+			createBuffer(15, VHS_SIGNAL.lineCount * VHS_SIGNAL.receptionProbesPerLine * Float32Array.BYTES_PER_ELEMENT);
 		} catch (error) {
 			disposeBuffers();
 			throw error;
 		}
 		const captureStage = createStage([1]);
 		const surfaceStage = createStage([10, 12]);
-		const outputStage = createStage([8, 9, 12], true);
+		const outputStage = createStage([8, 9, 12, 14], true);
 
 		function createImageVariant(inputs: ShaderInputValues<typeof imageSchema>) {
 			const generated = generateShaderInputs(imageSchema, inputs, 1, 'level0');
@@ -129,10 +131,11 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 			]);
 			playbackStages = createStages(playbackModule, [
 				['readTape', [5, 6, 12, 13], [32, VHS_SIGNAL.lineCount, 1]],
-				['separateSignals', [6, 7, 11], [32, VHS_SIGNAL.lineCount, 1]],
+				['separateSignals', [6, 7, 11, 15], [32, VHS_SIGNAL.lineCount, 1]],
 				['compensateDropouts', [7], [32, 1, 1]],
 				['demodulate', [7, 8, 10], [VHS_SIGNAL.lineCount, 1, 1]],
-				['recoverTiming', [8, 9], [1, 1, 1]],
+				['recoverTiming', [8, 9, 14, 15], [1, 1, 1]],
+				['recoverVerticalSync', [8, 14], [1, 1, 1]],
 			]);
 		} catch (error) {
 			disposeBuffers();
@@ -176,12 +179,18 @@ const implementation: NativeEffectImplementation<typeof definition.paramDefs> = 
 					return createVhsTapeSurfaceMapping({ fieldTime: transport.fieldTime, lengthSeconds: surfaceLength, offsetSeconds: params.tapeSurfaceOffset, horizontalInputScale: scaleX, wrapPeriod });
 				};
 				device.queue.writeBuffer(buffers.get(10)!, 0, transport.lineStates);
+				// 自走時の基準位相はフィールド時刻から直接求め、途中へシークしても同じ位置を読む。
+				// 正の周波数差では受像側の走査開始が早まり、表示された映像は下へ流れる。
+				const verticalBeatTurns = transport.fieldTime * clamp(params.verticalHoldOffset, -3, 3);
 				uniformValues.set({
 					samplingGrid, opaque: Number(params.alphaMode === 'opaque'), compensate: Number(params.dropoutCompensation),
 					dropoutProbability: clamp(params.dropoutRate, 0, 5000) * VHS_SIGNAL.linePeriod,
 					dropoutSamples: clamp(params.dropoutDuration, 0.1, 30) * 1e-6 / VHS_SIGNAL.linePeriod * VHS_SIGNAL.rfSamples,
 					dropoutDepth: clamp(params.dropoutDepth, 0, 1), noiseAmplitude: 10 ** (clamp(params.rfNoiseFloor, -100, -12) / 20),
 					chromaCorrection: clamp(params.chromaCorrection, 0, 1), timeBaseCorrection: clamp(params.timeBaseCorrection, 0, 1),
+					verticalSyncRecovery: Number(params.verticalSyncRecovery),
+					blueBackOnSignalLoss: Number(params.blueBackOnSignalLoss),
+					freeRunningVerticalOffset: -(verticalBeatTurns % 1) * VHS_SIGNAL.fieldLineCount,
 					seed: transport.seed, fieldSeed: transport.fieldSeed, tapeCell: transport.tapeCell, tapeFraction: transport.tapeFraction,
 					background: params.backgroundColor,
 					tapeDamageMapping: mappingFor(params.tapeDamage), headSeparationMapping: mappingFor(params.headSeparation), tapeDisplacementMapping: mappingFor(params.tapeDisplacement),

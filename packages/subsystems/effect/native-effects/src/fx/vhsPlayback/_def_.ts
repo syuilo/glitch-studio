@@ -100,6 +100,18 @@ export default defineNativeEffect({
 			dataType: { kind: 'scalar' }, ui: { label: 'Time Base Correction', control: { controlType: 'range', min: 0, max: 1, step: 0.01 } },
 			defaultValue: 0,
 		},
+		verticalSyncRecovery: {
+			dataType: { kind: 'bool' }, ui: { label: 'Vertical Sync Recovery', control: {} },
+			defaultValue: true,
+		},
+		verticalHoldOffset: {
+			dataType: { kind: 'scalar' }, ui: { label: 'Vertical Hold Offset (Hz)', control: { controlType: 'range', min: -3, max: 3, step: 0.01 } },
+			defaultValue: 0.35,
+		},
+		blueBackOnSignalLoss: {
+			dataType: { kind: 'bool' }, ui: { label: 'Blue Back on Signal Loss', control: {} },
+			defaultValue: false,
+		},
 		alphaMode: {
 			dataType: { kind: 'enum', options: ['preserve', 'opaque'] },
 			ui: { label: 'Alpha Mode', control: { labels: { preserve: 'Preserve Coverage', opaque: 'Composite on Background' } } },
@@ -113,6 +125,16 @@ export default defineNativeEffect({
 			dataType: { kind: 'scalar' }, ui: { label: 'Seed', control: { controlType: 'seed' } },
 			defaultValue: 0,
 		},
+	},
+	ui: {
+		parameterLayout: [
+			'input', 'time', 'seed',
+			{ type: 'section', id: 'tapeSurface', label: 'Tape Surface', children: ['tapeDamage', 'tapeDisplacement', 'headSeparation', 'tapeSurfaceLength', 'tapeSurfaceOffset'] },
+			{ type: 'section', id: 'transport', label: 'Tracking and Head Transport', children: ['trackingOffset', 'trackAlignmentError', 'timeBaseError', 'scanTimingDrift', 'headContact', 'headSwitching', 'headTimingDifference'] },
+			{ type: 'section', id: 'signalLoss', label: 'Dropouts and Noise', children: ['dropoutRate', 'dropoutDuration', 'dropoutDepth', 'rfNoiseFloor', 'dropoutCompensation'] },
+			{ type: 'section', id: 'receiver', label: 'Receiver', children: ['timeBaseCorrection', 'chromaCorrection', 'verticalSyncRecovery', 'verticalHoldOffset', 'blueBackOnSignalLoss'] },
+			{ type: 'section', id: 'output', label: 'Output', children: ['alphaMode', 'backgroundColor'] },
+		],
 	},
 	primaryInputParameter: 'input',
 	resolutionInputParameters: ['input'],
