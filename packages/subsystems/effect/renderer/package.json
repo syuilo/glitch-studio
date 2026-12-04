@@ -19,8 +19,8 @@
 	},
 	"devDependencies": {
 		"@types/web": "0.0.367",
-		"@typescript-eslint/parser": "8.73.0",
+		"@typescript-eslint/parser": "8.74.0",
 		"@webgpu/types": "0.1.74",
-		"vite": "8.3.8"
+		"vite": "8.4.0"
 	}
 }
